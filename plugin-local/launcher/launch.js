@@ -108,7 +108,8 @@ async function hook(event) {
 
 async function serve() {
   await install(100_000);
-  const child = spawn(binary, ["--local"], { stdio: "inherit", windowsHide: true });
+  // The hooks already save each turn, so the tools must not offer to do it again.
+  const child = spawn(binary, ["--local", "--with-hooks"], { stdio: "inherit", windowsHide: true });
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => child.kill(sig));
   return new Promise((resolve, reject) => {
     child.on("error", reject);

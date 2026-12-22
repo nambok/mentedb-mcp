@@ -79,7 +79,7 @@ test("first session installs, prepares in the background and passes the hook thr
 test("later sessions never touch the network", posix, async () => {
   await run(["hook", "session-start"]); hits = []; body = null;
   assert.equal((await run(["hook", "user-prompt"])).out, "out:--local hook user-prompt");
-  assert.equal((await run(["serve"])).out, "out:--local");
+  assert.equal((await run(["serve"])).out, "out:--local --with-hooks");
   assert.deepEqual(hits, []);
 });
 test("other hooks step aside before the install and never download", async () => {

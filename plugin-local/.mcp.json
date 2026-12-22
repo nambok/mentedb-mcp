@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mentedb": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/launcher/launch.js", "serve"]
+    }
+  }
+}

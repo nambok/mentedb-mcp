@@ -29,6 +29,23 @@ jobs:
       # latest published release: it must fetch, verify and run the binary.
       - run: scripts/test-launcher.sh
 
+  local-plugin:
+    name: Local plugin (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test scripts/test-local-plugin.js
+      # Checks the manifests only: no account or API key.
+      - run: npx -y @anthropic-ai/claude-code@latest plugin validate . --strict
+      - run: npx -y @anthropic-ai/claude-code@latest plugin validate plugin-local --strict
+
   check:
     name: Check
     runs-on: ubuntu-latest

@@ -29,7 +29,7 @@ const fs = require("fs");
 const args = process.argv.slice(2).join(" ");
 let input = "";
 if (!args.endsWith("prepare")) input = fs.readFileSync(0, "utf8");
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, input }) + "\\n");
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, input, facts: process.env.MENTEDB_CLAUDE_FACTS }) + "\\n");
 process.stdout.write("out:" + args);
 if (process.env.FAKE_EXIT) process.exit(+process.env.FAKE_EXIT);
 `);
@@ -114,4 +114,10 @@ test("a failing program never fails a turn", posix, async () => {
 test("an unsupported machine gets a clear message", async () => {
   fs.writeFileSync(path.join(plugin, "launcher", "release.json"), JSON.stringify({ version: "9.9.9", integrity: { "plan9-mips": "x" } }));
   assert.match(JSON.parse((await run(["hook", "session-start"])).out).systemMessage, /no build for .*plan9-mips/);
+});
+test("the setting that lets Claude organize memories reaches the program", posix, async () => {
+  await run(["hook", "session-start"]);
+  await until(() => calls().length === 2);
+  await run(["hook", "session-start"], { env: { CLAUDE_PLUGIN_OPTION_CLAUDE_FACTS: "false" } });
+  assert.deepEqual(calls().filter((c) => c.args.includes("hook")).map((c) => c.facts), ["1", "0"]);
 });

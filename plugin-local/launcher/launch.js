@@ -80,6 +80,12 @@ function prepareInBackground() {
     .unref();
 }
 
+// The plugin setting reaches hooks as CLAUDE_PLUGIN_OPTION_CLAUDE_FACTS.
+const env = {
+  ...process.env,
+  MENTEDB_CLAUDE_FACTS: /^(false|0)$/i.test(process.env.CLAUDE_PLUGIN_OPTION_CLAUDE_FACTS || "") ? "0" : "1",
+};
+
 async function hook(event) {
   const first = !fs.existsSync(binary);
   if (first) {
@@ -95,7 +101,7 @@ async function hook(event) {
     }
     prepareInBackground();
   }
-  const run = spawnSync(binary, ["--local", "hook", event], { stdio: "inherit", windowsHide: true });
+  const run = spawnSync(binary, ["--local", "hook", event], { env, stdio: "inherit", windowsHide: true });
   if (run.error) process.stderr.write(`mentedb: ${run.error.message}\n`);
   return 0; // memory must never fail a turn
 }

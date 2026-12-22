@@ -33,6 +33,34 @@ language model, so memory may be missing from your first prompt or two.
 
 You can also ask Claude to remember, look up, correct or forget something.
 
+## Organizing memories
+
+Turns are saved word for word. When enough of them are waiting, Claude turns
+them into short facts in the background of your open session, using the small
+Haiku model. This counts toward your own Claude usage. You can run it yourself
+with `/mentedb-local:organize`, or turn it off in the plugin's settings.
+
+## For organizations
+
+People can install this themselves unless your managed settings limit plugins or
+hooks. To approve it for everyone, add this to managed settings:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "mentedb": { "source": { "source": "github", "repo": "nambok/mentedb-mcp" } }
+  },
+  "enabledPlugins": { "mentedb-local@mentedb": true }
+}
+```
+
+- If you set `strictKnownMarketplaces`, add the same source there.
+- If you set `allowManagedHooksOnly`, enabling the plugin as above is what lets
+  its hooks run.
+- If you deploy `managed-mcp.json`, servers from plugins are turned off, so the
+  memory tools and organizing will not work.
+- To review updates first, set `ref` on the source to a full commit SHA.
+
 ## Where your data goes
 
 Memories are stored in `~/.mentedb` and searched on your machine. Two things

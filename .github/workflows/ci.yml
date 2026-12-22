@@ -52,6 +52,36 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo test --features local
 
+  local:
+    name: Local install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install protobuf compiler
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y protobuf-compiler ;;
+            macOS) brew install protobuf ;;
+            Windows) choco install protoc -y ;;
+          esac
+      - run: cargo build --profile e2e
+      # The whole life of a local install in a clean home, with the real
+      # embedding model. Needs no API key.
+      - run: node scripts/test-local.mjs target/e2e/mentedb-mcp
+
   fmt:
     name: Format
     runs-on: ubuntu-latest

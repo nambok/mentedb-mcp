@@ -89,7 +89,7 @@ impl MenteDbServer {
 #[rmcp::tool_router(router = tool_router_process_turn, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Process a conversation turn. Stores new memories and returns relevant context from past conversations. MUST be called every turn."
+        description = "Call once every turn. Stores the turn and returns relevant past memories and pinned rules. Skip it only if hooks already inject context and capture turns, or each turn is stored twice."
     )]
     pub(crate) async fn process_turn(
         &self,

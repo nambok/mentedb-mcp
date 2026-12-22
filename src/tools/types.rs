@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StoreMemoryRequest {
-    #[schemars(description = "The text content of the memory to store")]
+    #[schemars(description = "The text of the memory, one fact, at most 4096 bytes")]
     pub content: String,
     #[schemars(
         description = "Memory type: episodic, semantic, procedural, anti_pattern, reasoning, or correction"
@@ -79,7 +79,9 @@ pub struct AssembleContextRequest {
     pub query: String,
     #[schemars(description = "Maximum token budget for the assembled context")]
     pub token_budget: usize,
-    #[schemars(description = "Output format: structured, compact, or delta")]
+    #[schemars(
+        description = "structured (default) or compact. delta is accepted but keeps no state between calls, so nothing is left out"
+    )]
     pub format: Option<String>,
 }
 
@@ -87,7 +89,9 @@ pub struct AssembleContextRequest {
 pub struct RegisterEntityRequest {
     #[schemars(description = "Name of the entity to register")]
     pub name: String,
-    #[schemars(description = "Type classification of the entity (e.g. person, tool, concept)")]
+    #[schemars(
+        description = "Kind of entity, for example person or tool. Returned as given, not stored"
+    )]
     pub entity_type: String,
 }
 
@@ -96,7 +100,7 @@ pub struct IngestConversationRequest {
     #[schemars(description = "The raw conversation text to extract memories from")]
     pub conversation: String,
     #[schemars(
-        description = "LLM provider to use: openai, anthropic, ollama, or mock (default: mock)"
+        description = "openai, anthropic, ollama or mock (default: the server's --llm-provider, mock if unset). mock stores placeholder facts"
     )]
     pub provider: Option<String>,
     #[schemars(description = "API key for the LLM provider (uses env var if not provided)")]
@@ -213,7 +217,7 @@ pub struct RecordTrajectoryRequest {
 pub struct DetectInterferenceRequest {
     #[schemars(description = "List of memory UUIDs to check for interference")]
     pub memory_ids: Vec<String>,
-    #[schemars(description = "Similarity threshold (reserved for future use)")]
+    #[schemars(description = "Not used at present")]
     #[allow(dead_code)]
     pub similarity_threshold: Option<f32>,
 }

@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_consolidation, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Find clusters of similar memories and merge them into consolidated semantic memories. Returns consolidation candidates and merged results."
+        description = "Merge clusters of similar episodic memories into one semantic memory each. Writes: the sources are closed, not deleted. Only looks at memories over a day old and read more than twice."
     )]
     async fn consolidate_memories(
         &self,
@@ -57,7 +57,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Apply salience decay to all memories based on time and access patterns. Returns count of memories processed and those below archival threshold."
+        description = "Kept for compatibility, no need to call it. Decay is worked out when a memory is read, so this changes nothing."
     )]
     async fn apply_decay(&self) -> Result<CallToolResult, McpError> {
         let updated = self
@@ -77,7 +77,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Compress a memory by extracting key sentences and removing filler. Returns original length, compressed content, and compression ratio."
+        description = "Shorten one long memory to its key sentences. Overwrites the stored text and cannot be undone."
     )]
     async fn compress_memory(
         &self,
@@ -123,7 +123,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Evaluate all memories for archival, deletion, or consolidation decisions based on salience and age thresholds."
+        description = "Clean up faded memories. DELETES every episodic memory it marks archive or delete (old, low salience); there is no preview. Call only when the user asks for a cleanup."
     )]
     async fn evaluate_archival(&self) -> Result<CallToolResult, McpError> {
         let decisions = self
@@ -180,7 +180,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Extract structured subject-predicate-object facts from a memory using rule-based pattern matching."
+        description = "Find subject, verb and object facts in one memory with rules, no model. Also links it to related memories."
     )]
     async fn extract_facts(
         &self,
@@ -257,7 +257,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "GDPR-compliant forget: plan and report what would be deleted for a given subject (agent). Returns audit log, count of affected memories and edges."
+        description = "DELETES every memory owned by one agent UUID at once, with no preview, and returns a report. Memories are removed from the database, but their bytes on disk are not overwritten. Call only on an explicit request."
     )]
     async fn gdpr_forget(
         &self,

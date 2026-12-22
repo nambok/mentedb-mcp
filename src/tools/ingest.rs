@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_ingest, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Ingest a raw conversation, extract structured memories via LLM, run cognitive checks, and store the results. Returns extraction statistics and stored memory IDs."
+        description = "Extract memories from a past conversation with a language model and store them. Pass a real provider: the default, mock, stores placeholder facts. Not for the current turn, use process_turn."
     )]
     async fn ingest_conversation(
         &self,

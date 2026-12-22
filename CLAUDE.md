@@ -11,7 +11,7 @@ Standalone Rust binary, not part of the mentedb workspace. Published as `mentedb
 
 ```bash
 cargo build                     # Build
-cargo test                      # Run tests
+cargo test --features local     # Run tests
 cargo fmt --all                 # Format
 cargo clippy -- -D warnings     # Lint (treat warnings as errors)
 cargo run -- --help             # Show CLI help
@@ -30,18 +30,22 @@ cargo run -- --help             # Show CLI help
 - `src/tools/consolidation.rs`: Maintenance tools (consolidate, decay, compress, archival, GDPR)
 - `src/tools/ingest.rs`: Conversation ingestion via LLM extraction
 - `src/tools/process_turn.rs`: Main per-turn pipeline orchestrator
-- `src/tools/process_turn_helpers.rs`: Memory-focused helpers (retrieve_context, store_episodic, write inference)
+- `src/tools/process_turn_helpers.rs`: Memory-focused helpers for the turn
+- `src/tools/enrichment.rs`: Runs the engine's enrichment pipeline when a turn asks for it
+- `src/tools/hook_support.rs`: Engine calls used by the local daemon for hooks
 - `src/tools/process_turn_analysis.rs`: Analysis helpers (sentiment, phantoms, trajectory, maintenance)
 - `src/tools/context.rs`: Context assembly and stats
 - `src/tools/handler.rs`: ServerHandler impl (get_info, resources)
 - `src/cloud_server.rs`: Cloud-mode MCP server (proxies to API via proxy_tool helper)
 - `src/cloud_client.rs`: CloudClient HTTP wrapper, proxies tool calls to MenteDB Cloud API
+- `src/hook/`: Claude Code lifecycle hooks (events, backends, retry spool)
+- `src/daemon.rs`: Local daemon that owns the embedded database for the hooks
 - `src/config.rs`: Server configuration struct
 
 ## Dependencies
 
-- `rmcp` v1.x: Official Rust MCP SDK (uses `#[rmcp::tool_router]`, `#[rmcp::tool_handler]`, `Parameters<T>`)
-- `mentedb` + sub-crates: Database engine (git dep from github.com/nambok/mentedb)
+- `rmcp` v3.x: Official Rust MCP SDK (uses `#[rmcp::tool_router]`, `#[rmcp::tool_handler]`, `Parameters<T>`)
+- `mentedb` + sub-crates: Database engine (from crates.io, optional, behind the `local` feature)
 - `schemars` v1.x: JSON Schema generation for tool parameter types
 
 ## Conventions
@@ -54,7 +58,7 @@ cargo run -- --help             # Show CLI help
 
 ## Key Patterns
 
-Tools use the rmcp 1.x pattern:
+Tools use the rmcp 3.x pattern:
 
 ```rust
 #[rmcp::tool_router]

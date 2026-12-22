@@ -408,12 +408,12 @@ const TOOL_NAMES: &[&str] = &[
 
 const AGENT_INSTRUCTIONS: &str = r#"# Memory
 
-You have persistent memory via MenteDB. You have 4 tools — use them.
+You have persistent memory via MenteDB. Use these tools.
 
-## process_turn — CALL EVERY TURN
+## process_turn, CALL EVERY TURN
 
 Call `process_turn` on EVERY turn. Pass `user_message` and `assistant_response`.
-- It returns relevant context from past conversations, stores the current turn, and detects contradictions.
+- It returns relevant context from past conversations, stores the current turn, and reports contradictions.
 - Without this call, nothing is remembered.
 - Increment `turn_id` each turn (start at 0).
 - `assistant_response` can be brief or empty if you have not yet drafted a response.
@@ -422,28 +422,28 @@ Call `process_turn` on EVERY turn. Pass `user_message` and `assistant_response`.
 
 When `process_turn` returns:
 - **context**: Summaries with IDs from past conversations. Reference them in your response.
-- **pain_warnings**: If non-empty, WARN the user — a similar situation caused problems before.
+- **pain_warnings**: If non-empty, WARN the user, a similar situation caused problems before.
 - **contradictions**: If > 0, flag the inconsistency.
 
-## store_memory — Save important facts
+## store_memory, Save important facts
 
 When you notice important information, call `store_memory`:
-- **Preferences**: "User prefers Rust" → type: semantic, tags: [preference]
-- **Decisions**: "Using PostgreSQL" → type: semantic, tags: [decision]
-- **Corrections**: "Deadline is April, not March" → type: correction
-- **Procedures**: "Deploy with: cargo build --release" → type: procedural
-- **Mistakes**: "Never retag releases" → type: anti_pattern
+- **Preferences**: "User prefers Rust" -> type: semantic, tags: [preference]
+- **Decisions**: "Using PostgreSQL" -> type: semantic, tags: [decision]
+- **Corrections**: "Deadline is April, not March" -> type: correction
+- **Procedures**: "Deploy with: cargo build --release" -> type: procedural
+- **Mistakes**: "Never retag releases" -> type: anti_pattern
 
-When the user explicitly says "remember this", "always remember", "don't forget", or similar — call `store_memory` immediately in that same turn. Do not rely on process_turn extraction for explicit requests.
+When the user explicitly says "remember this", "always remember", "don't forget", or similar, call `store_memory` immediately in that same turn. Do not rely on process_turn extraction for explicit requests.
 
 Don't store chitchat. Store facts, preferences, decisions, corrections.
 
-## search_memories — Look things up
+## search_memories, Look things up
 
 Pass a text query to search by similarity, or a memory UUID to get full content.
-Use proactively — if the user mentions a project, search for what you know about it.
+Use proactively, if the user mentions a project, search for what you know about it.
 
-## forget_memory — Delete memories
+## forget_memory, Delete memories
 
 When the user says "forget" or "don't remember that", delete the memory by ID.
 
@@ -453,9 +453,9 @@ Set `scope: 'always'` for critical rules that must be surfaced every turn regard
 
 ## Writing good memories
 
-- One fact per memory — self-contained with project context
+- One fact per memory, self-contained with project context
 - Keep under 200 words. Summarize if needed.
-- If a fact changes, store as a `correction` — contradictions are detected automatically.
+- If a fact changes, store it as a `correction` that states the new fact in full. The closest older memory is replaced.
 - Do NOT store: greetings, temporary info, large code blocks, one-off details
 
 ## Resilience

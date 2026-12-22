@@ -90,7 +90,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Recall a specific memory by its UUID. Returns the memory content, type, metadata, and timestamps."
+        description = "Get one memory by UUID. Same as get_memory; use search_memories to look something up by topic."
     )]
     async fn recall_memory(
         &self,
@@ -121,7 +121,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Search memories by semantic similarity, or get full content of a specific memory by UUID. Use when you need to look up what you know about a topic, or to get the full text of a truncated context entry."
+        description = "Search memories by meaning and keyword, or pass a memory UUID to get its full text. Use to look up a topic, or to read a shortened context entry in full."
     )]
     async fn search_memories(
         &self,
@@ -251,7 +251,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete a memory by ID. Use when the user asks to forget something."
+        description = "Delete one memory by ID when the user asks to forget it. If a fact only changed, store the new one instead."
     )]
     async fn forget_memory(
         &self,

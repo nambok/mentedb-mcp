@@ -254,7 +254,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Find all memories that contradict a given memory via Contradicts edges in the knowledge graph."
+        description = "List memories already linked as contradicting this one, directly or through a memory it supports. Does not compare text or find new contradictions."
     )]
     async fn find_contradictions(
         &self,

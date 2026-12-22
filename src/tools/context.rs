@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_context, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Assemble an optimized context window from memories for a given query and token budget."
+        description = "Build one block of text from the memories that match a query, within a token budget. Token counts are estimates. For a normal turn use process_turn."
     )]
     async fn assemble_context(
         &self,
@@ -84,9 +84,7 @@ impl MenteDbServer {
         }
     }
 
-    #[rmcp::tool(
-        description = "Get database statistics including memory count, edge count, and type breakdown."
-    )]
+    #[rmcp::tool(description = "Get the memory count and server version.")]
     async fn get_stats(&self) -> Result<CallToolResult, McpError> {
         let db = &*self.db;
         let memory_count = db.memory_count();

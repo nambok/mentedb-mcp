@@ -87,7 +87,7 @@ pub struct SearchMemoriesRequest {
         description = "Search query text for semantic search, OR a memory UUID to get full content by ID"
     )]
     pub query: String,
-    #[schemars(description = "Maximum number of results to return (default: 10)")]
+    #[schemars(description = "Maximum number of results to return (default: 10, max: 50)")]
     pub limit: Option<usize>,
     #[schemars(
         description = "Optional memory type filter: episodic, semantic, procedural, anti_pattern, reasoning, correction"
@@ -151,7 +151,7 @@ fn error_result(msg: &str) -> Result<CallToolResult, McpError> {
 #[rmcp::tool_router]
 impl CloudMenteDbServer {
     #[rmcp::tool(
-        description = "Process a conversation turn. Stores new memories and returns relevant context from past conversations. MUST be called every turn."
+        description = "Call once every turn. Stores the turn, extracts facts from it, and returns relevant past memories and pinned rules. Skip it only if hooks already inject context and capture turns, or each turn is stored twice."
     )]
     async fn process_turn(
         &self,
@@ -165,7 +165,7 @@ impl CloudMenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Store several memories in one batch transaction: one lock and flush for the whole set, with near duplicate rejection. Prefer this over repeated store_memory calls."
+        description = "Store several memories in one call, at most 100. Use instead of repeated store_memory calls. Near duplicates are skipped."
     )]
     async fn store_memories(
         &self,
@@ -179,7 +179,7 @@ impl CloudMenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Store a new memory. Use for important facts, preferences, decisions, corrections, or procedures worth remembering."
+        description = "Store one lasting fact, preference, decision, correction or procedure, and always when the user says to remember something. For a rule about HOW to perform an action (commit style, PR format), add a trigger:<action> tag such as trigger:git-commit."
     )]
     async fn store_memory(
         &self,
@@ -193,7 +193,7 @@ impl CloudMenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Search memories by semantic similarity or retrieve a specific memory by UUID."
+        description = "Search memories by meaning and keyword, or pass a memory UUID to get its full text. Use before answering about the user's own facts or past decisions."
     )]
     async fn search_memories(
         &self,
@@ -207,7 +207,7 @@ impl CloudMenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete a memory by its UUID. Use when the user says 'forget' or 'don't remember that'."
+        description = "Delete one memory by UUID when the user says to forget it. If a fact only changed, store the new one instead."
     )]
     async fn forget_memory(
         &self,
@@ -231,19 +231,21 @@ impl ServerHandler for CloudMenteDbServer {
             env!("CARGO_PKG_VERSION"),
         ))
         .with_instructions(
-            "MenteDB gives you persistent memory across sessions. You have 4 tools:\n\
+            "MenteDB gives you persistent memory across sessions. You have 5 tools:\n\
              \n\
-             1. process_turn — Call on EVERY turn. Pass user_message + assistant_response (can be empty). Returns past context, stores the turn, detects contradictions.\n\
-             2. store_memory — Save important facts (preferences, decisions, corrections). Add type + tags. Use scope: 'always' for critical rules that must be surfaced every turn (e.g. 'never do X').\n\
-             3. search_memories — Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
-             4. forget_memory — Delete a memory when the user says 'forget' or 'don't remember that'.\n\
+             1. process_turn: Call on EVERY turn. Pass user_message + assistant_response (can be empty). Returns past context, stores the turn, reports contradictions.\n\
+             2. store_memory: Save important facts (preferences, decisions, corrections). Add type + tags. Use scope: 'always' for critical rules that must be surfaced every turn (e.g. 'never do X').\n\
+             3. search_memories: Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
+             4. forget_memory: Delete a memory when the user says 'forget' or 'don't remember that'.\n\
+             5. store_memories: Store several memories in one call.\n\
              \n\
              SCOPE: Set scope: 'always' for hard rules/constraints the user wants enforced every turn. Default 'contextual' is retrieved by similarity.\n\
+             ACTION RULES: tag a rule about HOW to perform an action trigger:<action> (trigger:git-commit, trigger:pr-create), so it can surface when that action runs. Do NOT also mark it scope: 'always'.\n\
              TYPES: semantic (facts/preferences), procedural (how-to), correction (was wrong now right), anti_pattern (never do X), episodic (what happened), reasoning (why a decision was made).\n\
              QUALITY: One fact per memory. Self-contained. Include project context. Under 200 words. Don't store chitchat, temp info, or large code blocks.\n\
              USE THE CONTEXT: process_turn returns summaries with IDs. Reference them. Call search_memories(id) for full text.\n\
              If pain_warnings are returned, WARN the user. If contradictions > 0, flag it.\n\
-              RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.",
+             RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.",
         )
     }
 

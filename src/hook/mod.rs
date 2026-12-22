@@ -352,14 +352,13 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // The user message carries the signal; the assistant reply is
             // mostly restatement. 2k chars is plenty for distillation and
             // stops verbatim transcripts bloating the store.
-            let assistant: String = payload
+            // Redacted before the cut, which could otherwise leave the front half
+            // of a credential unrecognisable.
+            let assistant = payload
                 .get("last_assistant_message")
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .chars()
-                .take(2_000)
-                .collect();
-            let assistant = redact(&assistant);
+                .unwrap_or("");
+            let assistant: String = redact(assistant).chars().take(2_000).collect();
 
             let mut state = load_state(data_dir, &session_id);
             let Some(user_message) = state.pending_prompt.take() else {
@@ -379,12 +378,7 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             let outcome_ids = std::mem::take(&mut state.last_injected);
             save_state(data_dir, &session_id, &state);
 
-            let project = payload
-                .get("cwd")
-                .and_then(|v| v.as_str())
-                .and_then(|c| Path::new(c).file_name())
-                .and_then(|n| n.to_str())
-                .map(str::to_string);
+            let project = project_name(&payload);
 
             // Spool the turn (and attention outcome) first so they are durable
             // regardless of the network, then flush synchronously. Each send is
@@ -510,12 +504,7 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             }
             save_state(data_dir, &session_id, &state);
 
-            let project = payload
-                .get("cwd")
-                .and_then(|v| v.as_str())
-                .and_then(|c| Path::new(c).file_name())
-                .and_then(|n| n.to_str())
-                .map(str::to_string);
+            let project = project_name(&payload);
             let store = async {
                 let backend = Backend::resolve(data_dir, force_local).await?;
                 flush_spool(data_dir, &backend).await;
@@ -563,9 +552,10 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // One embed is the cost; the timeout below bounds it and any
             // failure prints nothing (fail open), so `ls` and friends that
             // match no rule just cost the round trip and stay silent.
+            let action = action_text(command);
             let fetch = async {
                 let backend = Backend::resolve(data_dir, force_local).await.ok()?;
-                Some(backend.action_rules(command, ACTION_RULES_MAX).await)
+                Some(backend.action_rules(&action, ACTION_RULES_MAX).await)
             };
             let rules = tokio::time::timeout(
                 std::time::Duration::from_millis(ACTION_RULES_BUDGET_MS),
@@ -933,6 +923,24 @@ fn worth_storing_turn(user_message: &str) -> bool {
     user_message.chars().count() >= MIN_STORED_PROMPT_CHARS
 }
 
+/// Longest command text sent for a rule lookup. The first lines say what the
+/// command does; a pasted file after them only blurs the match.
+const ACTION_TEXT_CHARS: usize = 4_000;
+
+/// The text a command is matched against stored rules by, safe to send.
+fn action_text(command: &str) -> String {
+    redact(command).chars().take(ACTION_TEXT_CHARS).collect()
+}
+
+/// The project a hook ran in: the name of its working directory.
+fn project_name(payload: &serde_json::Value) -> Option<String> {
+    let cwd = payload.get("cwd").and_then(|v| v.as_str())?;
+    Path::new(cwd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(redact)
+}
+
 /// Build a compact memory note for a significant tool action, or None for
 /// tools not worth remembering (reads, searches, navigation).
 fn summarize_tool_action(payload: &serde_json::Value) -> Option<String> {
@@ -957,7 +965,7 @@ fn summarize_tool_action(payload: &serde_json::Value) -> Option<String> {
             if LOW_INFO_BASH.iter().any(|p| lower.starts_with(p)) {
                 return None;
             }
-            let compact: String = cmd.chars().take(200).collect();
+            let compact: String = redact(cmd).chars().take(200).collect();
             Some(format!("Ran command: {compact}"))
         }
         _ => None,

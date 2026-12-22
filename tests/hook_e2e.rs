@@ -939,3 +939,89 @@ fn a_slow_server_gets_smaller_batches_and_the_backlog_drains() {
         .unwrap();
     assert!(learned < 50, "the smaller size is remembered: {learned}");
 }
+
+/// What the hooks around a shell command put on the wire carries no credential
+/// from that command, or from the name of the directory it ran in.
+#[test]
+fn shell_command_hooks_send_no_secrets() {
+    use std::io::{BufRead, BufReader, Read};
+    let _guard = serial();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = reader.read_exact(&mut body);
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&body).to_string());
+            let resp = r#"{"content":[{"type":"text","text":"{}"}],"is_error":false}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.len(),
+                resp
+            );
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    // The last credential straddles the length a stored note is cut at.
+    let command = format!(
+        "make deploy; curl -u admin:FAKEpass123 https://x.example; export API_KEY=FAKEsecretvalue123 \
+         DB_PASSWORD=FAKEpw; echo {} sk-FAKEFAKEFAKEFAKEFAKEFAKE",
+        "x".repeat(90)
+    );
+    for event in ["pre-tool-use", "post-tool-use"] {
+        let payload = serde_json::json!({
+            "session_id": "wire-test",
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+            "cwd": "/tmp/app-password=FAKEdirname",
+        });
+        let mut child = Command::new(BIN)
+            .args([
+                "--data-dir",
+                data_dir.path().to_str().unwrap(),
+                "hook",
+                event,
+            ])
+            .env("HOME", home.path())
+            .env("MENTEDB_API_KEY", "test-key")
+            .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
+            .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("failed to run hook");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    let sent = seen.lock().unwrap().join("\n");
+    for tool in ["get_action_rules", "store_memory"] {
+        assert!(sent.contains(tool), "{tool} was not called: {sent}");
+    }
+    assert!(sent.contains("make deploy"), "the command itself is sent");
+    assert!(!sent.contains("FAKE"), "a credential was sent: {sent}");
+}

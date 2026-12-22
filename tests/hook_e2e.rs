@@ -120,6 +120,7 @@ fn run_hook(data_dir: &Path, event: &str, payload: &serde_json::Value) -> String
         // suite is reproducible and exercises the BM25 keyword recall path.
         // The auto-spawned daemon inherits this from the hook process.
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("HOME", data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -144,6 +145,7 @@ fn spawn_daemon(data_dir: &Path) -> DaemonGuard {
     let child = Command::new(BIN)
         .args(["--data-dir", data_dir.to_str().unwrap(), "daemon"])
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("HOME", data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -398,6 +400,8 @@ fn hook_tolerates_garbage_input() {
             "hook",
             "stop",
         ])
+        .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("HOME", dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

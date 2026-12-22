@@ -47,7 +47,7 @@ impl Wait {
     /// For commands and the tool server, where the user is waiting for it.
     pub const fn command() -> Self {
         Self {
-            loading: Duration::from_secs(60),
+            loading: Duration::from_secs(180),
             downloading: Duration::from_secs(1_200),
             insist: true,
             plain: false,

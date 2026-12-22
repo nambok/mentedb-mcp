@@ -50,6 +50,11 @@ impl McpProcess {
             .arg("mock")
             .arg("--full-tools")
             .arg("--local")
+            // Nothing of the person running the tests: not their settings, not
+            // their memories, not their model files.
+            .env("HOME", &data_dir)
+            .env("USERPROFILE", &data_dir)
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -141,6 +146,14 @@ impl Drop for McpProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The daemon outlives its sessions.
+        let _ = Command::new(binary_path())
+            .args(["--local", "--data-dir"])
+            .arg(&self.data_dir)
+            .arg("stop")
+            .env("HOME", &self.data_dir)
+            .env("USERPROFILE", &self.data_dir)
+            .output();
         let _ = std::fs::remove_dir_all(&self.data_dir);
     }
 }

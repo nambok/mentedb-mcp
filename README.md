@@ -65,15 +65,26 @@ Once logged in, the MCP server runs as a thin HTTP client: all memory operations
 - Memories sync across devices automatically
 - Embeddings and extraction are handled server-side (no local GPU needed)
 
-### Local mode (offline/self-hosted)
+### Local mode
 
-If you prefer to run entirely offline without cloud:
+Keep every memory on your own computer, with no account and no API key. In Claude Code, install the plugin:
 
-```bash
-mentedb-mcp --local
+```
+/plugin marketplace add nambok/mentedb-mcp
+/plugin install mentedb-local@mentedb
 ```
 
-In local mode, the server uses an embedded database at `~/.mentedb/`. One process at a time can open it. A second one waits about five seconds for the lock, then stops with an error, so close the other session or log in to the cloud to run several at once.
+For any other tool, run setup with its name:
+
+```bash
+npx mentedb-mcp@latest setup codex --local
+```
+
+The names are `codex`, `gemini`, `copilot`, `cursor`, `opencode`, `devin`, `zed`, `cline` and `claude` (Claude Desktop). Setup downloads the program and a small language model once, checks that a memory can be stored and found, and only then changes the tool's settings.
+
+Memories are kept in `~/.mentedb/`. One background program owns the database, so all your sessions and tools can use it at the same time. It stops after 30 idle minutes and starts again when needed. `mentedb-mcp doctor --local` finds problems, and `mentedb-mcp uninstall codex` removes a tool and keeps your memories.
+
+The full guide, with each tool, troubleshooting and notes for organizations, is at [mentedb.com/docs/local](https://mentedb.com/docs/local).
 
 ### Alternative: install from source
 
@@ -299,7 +310,7 @@ In local mode (`--local`), you can expose all 32 tools with `--full-tools` for a
 mentedb-mcp [OPTIONS]
 
 Options:
-  --local                     Force local mode (embedded database, one process at a time)
+  --local                     Force local mode, even when logged in to the cloud
   --data-dir <PATH>           Data directory path [default: ~/.mentedb]
   --embedding-dim <DIM>       Dimension of the hash fallback used only if the local embedding model fails to load [default: 128]
   --llm-provider <PROVIDER>   LLM provider for local extraction: openai, anthropic, ollama, mock [default: mock]
@@ -325,7 +336,7 @@ The server writes logs to both stderr and a rolling file at `~/.mentedb/mentedb-
 
 ## Architecture
 
-**Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. No memories are stored locally; only credentials, logs, and the hooks' retry spool live under `~/.mentedb/`.
+**Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. There is no local database. Credentials, logs, and turns that could not be sent yet are kept under `~/.mentedb/`.
 
 **Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 32 tools including knowledge graph, consolidation, and cognitive systems.
 

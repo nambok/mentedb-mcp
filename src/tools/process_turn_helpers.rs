@@ -6,7 +6,7 @@ use mentedb::process_turn::ProcessTurnResult;
 impl MenteDbServer {
     /// Entity resolution via LLM (normalizes names across memories).
     pub(super) async fn resolve_entities_llm(&self, conversation: &str) -> u32 {
-        let Some(ref llm) = self.cognitive_llm else {
+        let Some(llm) = self.llm() else {
             return 0;
         };
         let words: Vec<String> = conversation
@@ -28,7 +28,7 @@ impl MenteDbServer {
                 memory_id: None,
             })
             .collect();
-        match llm.resolve_entities(&candidates).await {
+        match llm.service.resolve_entities(&candidates).await {
             Ok(groups) => {
                 let count = groups.len() as u32;
                 tracing::debug!(groups = groups.len(), "entity resolution complete");
@@ -45,7 +45,7 @@ impl MenteDbServer {
     /// The engine's process_turn already creates Contradicts edges heuristically;
     /// this method uses the LLM to confirm/reject and invalidate the older memory.
     pub(super) async fn verify_contradictions_llm(&self, result: &ProcessTurnResult) -> u32 {
-        let Some(ref llm) = self.cognitive_llm else {
+        let Some(llm) = self.llm() else {
             return 0;
         };
         if result.contradiction_count == 0 {
@@ -91,7 +91,11 @@ impl MenteDbServer {
                 created_at: new_mem.created_at,
             };
 
-            match llm.detect_contradiction(&summary_a, &summary_b).await {
+            match llm
+                .service
+                .detect_contradiction(&summary_a, &summary_b)
+                .await
+            {
                 Ok(mentedb_cognitive::ContradictionVerdict::Contradicts { reason }) => {
                     let mut old = other_mem.clone();
                     old.valid_until = Some(now);

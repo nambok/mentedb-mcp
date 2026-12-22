@@ -75,11 +75,16 @@ impl MenteDbServer {
 
         let id = node.id;
         let db = &*self.db;
-        match db.store(node) {
-            Ok(()) => {
-                tracing::info!(id = %id, memory_type = %req.memory_type, "memory stored");
+        match db.store_with_outcome(node) {
+            Ok(outcome) => {
+                let id = stored_id(id, &outcome);
+                let status = match outcome {
+                    StoreOutcome::Stored => "stored",
+                    StoreOutcome::Duplicate { .. } => "duplicate",
+                };
+                tracing::info!(id = %id, memory_type = %req.memory_type, status, "memory stored");
                 Ok(CallToolResult::success(vec![ContentBlock::text(
-                    json!({ "id": id.to_string(), "status": "stored" }).to_string(),
+                    json!({ "id": id.to_string(), "status": status }).to_string(),
                 )]))
             }
             Err(e) => {

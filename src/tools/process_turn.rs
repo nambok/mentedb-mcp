@@ -5,10 +5,20 @@ impl MenteDbServer {
     /// Build the final JSON response from a ProcessTurnResult.
     fn assemble_response(result: &ProcessTurnResult) -> String {
         const CTX_MAX_CHARS: usize = 300;
+        const CTX_MAX_ITEMS: usize = 10;
+        // Pinned rules come last in the engine's list. They are always
+        // returned, on top of the relevant ones.
+        let pinned = |sm: &ScoredMemory| sm.memory.tags.iter().any(|t| t == "scope:always");
+        let mut relevant = 0;
         let context_summaries: Vec<serde_json::Value> = result
             .context
             .iter()
-            .take(10)
+            .filter(|sm| {
+                pinned(sm) || {
+                    relevant += 1;
+                    relevant <= CTX_MAX_ITEMS
+                }
+            })
             .map(|sm| {
                 let content = &sm.memory.content;
                 let truncated = if content.len() > CTX_MAX_CHARS {
@@ -19,11 +29,7 @@ impl MenteDbServer {
                 } else {
                     content.clone()
                 };
-                let scope = if sm.memory.tags.iter().any(|t| t == "scope:always") {
-                    "always"
-                } else {
-                    "contextual"
-                };
+                let scope = if pinned(sm) { "always" } else { "contextual" };
                 json!({
                     "id": sm.memory.id.to_string(),
                     "content": truncated,
@@ -140,10 +146,7 @@ impl MenteDbServer {
         // LLM enrichment: contradiction verification on flagged contradictions
         let llm_contradictions = self.verify_contradictions_llm(&result).await;
 
-        // Sleeptime enrichment: run extraction pipeline if triggered
-        if result.enrichment_pending {
-            self.maybe_run_enrichment(req.turn_id).await;
-        }
+        self.count_turn_for_enrichment().await;
 
         let elapsed_ms = start.elapsed().as_millis();
         tracing::info!(

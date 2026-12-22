@@ -68,7 +68,13 @@ impl MenteDbServer {
             .map(|sm| sm.memory.content)
             .collect();
 
-        json!({ "profile": profile, "always": always })
+        // A configured model does this in the background; then nobody is asked.
+        let waiting = if self.llm().is_some() {
+            0
+        } else {
+            self.waiting_turns()
+        };
+        json!({ "profile": profile, "always": always, "waiting_turns": waiting })
     }
 
     /// Store a lightweight episodic "action" note, captured live during a
@@ -76,7 +82,11 @@ impl MenteDbServer {
     /// full process_turn pipeline: tool actions fire many times per turn, so
     /// this is a direct tagged store. Low salience lets decay and
     /// consolidation fold these into higher-level memories over time.
-    pub(crate) fn hook_store_note(&self, content: &str, project: Option<&str>) {
+    pub(crate) fn hook_store_note(
+        &self,
+        content: &str,
+        project: Option<&str>,
+    ) -> anyhow::Result<()> {
         let embedding = self.embedding_provider.embed(content).unwrap_or_default();
         let mut node = MemoryNode::new(
             AgentId(Uuid::nil()),
@@ -89,8 +99,7 @@ impl MenteDbServer {
         if let Some(p) = project {
             node.tags.push(format!("scope:project:{p}"));
         }
-        if let Err(e) = self.db.store(node) {
-            tracing::warn!(error = %e, "hook note store failed");
-        }
+        self.db.store(node)?;
+        Ok(())
     }
 }

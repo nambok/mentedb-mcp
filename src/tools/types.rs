@@ -80,7 +80,7 @@ pub struct AssembleContextRequest {
     #[schemars(description = "Maximum token budget for the assembled context")]
     pub token_budget: usize,
     #[schemars(
-        description = "structured (default) or compact. delta is accepted but keeps no state between calls, so nothing is left out"
+        description = "structured (default), compact, or delta. delta returns only what this session's last delta call did not already return"
     )]
     pub format: Option<String>,
 }
@@ -103,8 +103,14 @@ pub struct IngestConversationRequest {
         description = "openai, anthropic, ollama or mock (default: the server's --llm-provider, mock if unset). mock stores placeholder facts"
     )]
     pub provider: Option<String>,
-    #[schemars(description = "API key for the LLM provider (uses env var if not provided)")]
+    #[schemars(
+        description = "API key for the provider (default: the server's, if it is the same provider)"
+    )]
     pub api_key: Option<String>,
+    #[schemars(
+        description = "Model name (default: the server's --llm-model, if it is the same provider)"
+    )]
+    pub model: Option<String>,
     #[schemars(
         description = "Optional agent UUID that owns extracted memories (defaults to nil UUID)"
     )]
@@ -217,8 +223,9 @@ pub struct RecordTrajectoryRequest {
 pub struct DetectInterferenceRequest {
     #[schemars(description = "List of memory UUIDs to check for interference")]
     pub memory_ids: Vec<String>,
-    #[schemars(description = "Not used at present")]
-    #[allow(dead_code)]
+    #[schemars(
+        description = "Report pairs more similar than this, from 0.0 to 1.0 (default: the engine's)"
+    )]
     pub similarity_threshold: Option<f32>,
 }
 

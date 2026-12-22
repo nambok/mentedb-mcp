@@ -178,7 +178,13 @@ impl MenteDbServer {
             }
         }
 
-        let pairs = self.db.detect_interference(&memories);
+        let pairs = match req.similarity_threshold {
+            None => self.db.detect_interference(&memories),
+            Some(t) if (0.0..=1.0).contains(&t) => {
+                mentedb_cognitive::InterferenceDetector::new(t).detect_interference(&memories)
+            }
+            Some(_) => return error_result("similarity_threshold must be from 0.0 to 1.0"),
+        };
         let items: Vec<serde_json::Value> = pairs
             .iter()
             .map(|p| {

@@ -1,15 +1,26 @@
+mod clients;
 mod cloud_client;
 mod cloud_server;
 mod config;
 #[cfg(feature = "local")]
 mod daemon;
+#[cfg(feature = "local")]
+mod daemon_client;
 mod hook;
 #[cfg(feature = "local")]
-mod resources;
+mod local;
 #[cfg(feature = "local")]
-mod server;
+mod model;
+#[cfg(feature = "local")]
+mod relay;
+#[cfg(feature = "local")]
+mod resources;
+mod state;
 #[cfg(feature = "local")]
 mod tools;
+mod version;
+
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use tracing_appender::non_blocking;
@@ -18,14 +29,15 @@ use tracing_subscriber::fmt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-#[cfg(feature = "local")]
-use config::ServerConfig;
 use config::resolve_data_dir;
+#[cfg(feature = "local")]
+use config::{LlmConfig, ServerConfig};
 
 fn home_dir() -> Option<String> {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty())
 }
 
 /// Every Claude Code settings directory on this machine. Users running
@@ -34,7 +46,7 @@ fn home_dir() -> Option<String> {
 /// configures an instance they never run. Order: CLAUDE_CONFIG_DIR first,
 /// then ~/.claude, then any ~/.claude-* directory that already has a
 /// settings.json.
-fn claude_config_dirs(home: &str) -> Vec<std::path::PathBuf> {
+fn claude_config_dirs(home: &Path) -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(v) = std::env::var("CLAUDE_CONFIG_DIR")
         && !v.trim().is_empty()
@@ -42,7 +54,7 @@ fn claude_config_dirs(home: &str) -> Vec<std::path::PathBuf> {
         dirs.push(std::path::PathBuf::from(v));
     }
 
-    let default = std::path::PathBuf::from(home).join(".claude");
+    let default = home.join(".claude");
     if !dirs.contains(&default) {
         dirs.push(default);
     }
@@ -64,7 +76,7 @@ fn claude_config_dirs(home: &str) -> Vec<std::path::PathBuf> {
 }
 
 #[derive(Parser)]
-#[command(name = "mentedb-mcp", about = "MCP server for MenteDB")]
+#[command(name = "mentedb-mcp", version, about = "MCP server for MenteDB")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -98,25 +110,56 @@ struct Cli {
     #[arg(long)]
     full_tools: bool,
 
-    /// Force local mode (use embedded database even when cloud credentials exist)
+    /// The client's hooks already store every turn, so do not offer the tool
+    /// for it
     #[arg(long)]
+    with_hooks: bool,
+
+    /// Force local mode (use embedded database even when cloud credentials exist)
+    #[arg(long, global = true)]
     local: bool,
+
+    /// Tell the assistant when stored turns wait to be turned into facts
+    /// (local mode only)
+    #[arg(
+        long,
+        global = true,
+        env = "MENTEDB_CLAUDE_FACTS",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    claude_facts: bool,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Auto-configure MenteDB for your MCP client (Copilot CLI, Claude, Cursor, etc.)
+    /// Set up MenteDB in a client. With --local, memories stay on this machine
     Setup {
         /// Target client
         #[arg(value_enum, default_value = "claude-code")]
-        client: SetupClient,
+        client: clients::ClientId,
     },
     /// Update MCP config and agent instructions (overwrites existing entries)
     Update {
         /// Target client
         #[arg(value_enum, default_value = "claude-code")]
-        client: SetupClient,
+        client: clients::ClientId,
     },
+    /// Take MenteDB out of a client. Memories are kept
+    Uninstall {
+        /// Target client
+        #[arg(value_enum, default_value = "claude-code")]
+        client: clients::ClientId,
+        /// Also delete the memories on this machine
+        #[arg(long)]
+        delete_data: bool,
+    },
+    /// Fetch the model, check that local memory works and start it
+    #[cfg(feature = "local")]
+    Prepare,
+    /// Stop the local background process
+    #[cfg(feature = "local")]
+    Stop,
     /// Authenticate with MenteDB Cloud
     Login,
     /// Remove cloud credentials
@@ -132,12 +175,19 @@ enum Commands {
     Doctor,
     /// Push memories from the local database up to MenteDB Cloud
     #[cfg(feature = "local")]
-    Sync,
+    Sync {
+        /// Needed once local memory is set up: this sends every memory out
+        #[arg(long)]
+        to_cloud: bool,
+    },
     /// Process a client lifecycle hook (reads JSON payload from stdin)
     Hook {
         /// Hook event to process
         #[arg(value_enum)]
         event: hook::HookEvent,
+        /// The client running the hook
+        #[arg(long, value_enum, default_value = "claude-code")]
+        client: hook::HookClient,
     },
     /// Run the local hook daemon (owns the embedded database)
     #[cfg(feature = "local")]
@@ -171,76 +221,83 @@ enum AccountsCommand {
     },
 }
 
-#[derive(Clone, clap::ValueEnum)]
-enum SetupClient {
-    Copilot,
-    Claude,
-    Cursor,
-    /// Claude Code (the CLI): lifecycle hooks, no MCP tool schemas
-    ClaudeCode,
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
+    let data_dir = resolve_data_dir(&cli.data_dir);
+
     match cli.command {
-        Some(Commands::Setup { client }) => return run_setup(client, false),
-        Some(Commands::Update { client }) => return run_setup(client, true),
+        Some(Commands::Setup { client }) => {
+            return run_setup(client, false, cli.local, &data_dir, cli.claude_facts);
+        }
+        Some(Commands::Update { client }) => {
+            return run_setup(client, true, cli.local, &data_dir, cli.claude_facts);
+        }
+        Some(Commands::Uninstall {
+            client,
+            delete_data,
+        }) => return run_uninstall(client, &data_dir, delete_data).await,
+        #[cfg(feature = "local")]
+        Some(Commands::Prepare) => return local::prepare(&data_dir).await,
+        #[cfg(feature = "local")]
+        Some(Commands::Stop) => return local::stop(&data_dir).await,
         Some(Commands::Login) => return run_login().await,
         Some(Commands::Logout) => return run_logout(),
         Some(Commands::Accounts { command }) => return run_accounts(command).await,
         Some(Commands::Status) => {
-            let data_dir = resolve_data_dir(&cli.data_dir);
+            #[cfg(feature = "local")]
+            if local::is_local(cli.local, &data_dir) {
+                return local::status(&data_dir).await;
+            }
             return run_status(&data_dir).await;
         }
         Some(Commands::Doctor) => {
-            let data_dir = resolve_data_dir(&cli.data_dir);
+            #[cfg(feature = "local")]
+            if local::is_local(cli.local, &data_dir) {
+                return local::doctor(&data_dir).await;
+            }
             return run_doctor(&data_dir).await;
         }
         #[cfg(feature = "local")]
-        Some(Commands::Sync) => {
-            let data_dir = resolve_data_dir(&cli.data_dir);
+        Some(Commands::Sync { to_cloud }) => {
+            let is_local = cli.local || !state::Install::load(&data_dir).clients.is_empty();
+            if is_local && !to_cloud {
+                anyhow::bail!(
+                    "Memory is set up to stay on this machine. To send every memory to your \
+                     account anyway, run `mentedb-mcp sync --to-cloud`."
+                );
+            }
             return run_sync(&data_dir).await;
         }
-        Some(Commands::Hook { event }) => {
+        Some(Commands::Hook { event, client }) => {
             // Hooks print only their payload on stdout; logging goes to the
             // data directory so a noisy logger can never corrupt the output
             // the client parses.
-            let data_dir = resolve_data_dir(&cli.data_dir);
-            std::fs::create_dir_all(&data_dir).ok();
-            let file_appender = tracing_appender::rolling::daily(&data_dir, "mentedb-hook.log");
-            let (file_writer, _guard) = non_blocking(file_appender);
-            tracing_subscriber::registry()
-                .with(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
-                .with(fmt::layer().with_writer(file_writer).with_ansi(false))
-                .init();
-            return hook::run(event, data_dir, cli.local).await;
+            let _guard = log_to_file(&data_dir, "mentedb-hook.log");
+            let options = hook::Options {
+                local: cli.local,
+                claude_facts: cli.claude_facts,
+                client,
+            };
+            return hook::run(event, data_dir, options).await;
         }
         #[cfg(feature = "local")]
         Some(Commands::Daemon) => {
-            let data_dir = resolve_data_dir(&cli.data_dir);
-            std::fs::create_dir_all(&data_dir).ok();
-            let file_appender = tracing_appender::rolling::daily(&data_dir, "mentedb-daemon.log");
-            let (file_writer, _guard) = non_blocking(file_appender);
-            tracing_subscriber::registry()
-                .with(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
-                .with(fmt::layer().with_writer(file_writer).with_ansi(false))
-                .init();
-            let config = ServerConfig::new(
+            let guard = log_to_file(&data_dir, "mentedb-daemon.log");
+            let result = daemon::run(ServerConfig {
                 data_dir,
-                cli.embedding_dim,
-                cli.llm_provider,
-                cli.llm_api_key,
-                cli.llm_model,
-                cli.full_tools,
-            );
-            return daemon::run(config).await;
+                embedding_dim: cli.embedding_dim,
+                llm: LlmConfig::new(&cli.llm_provider, cli.llm_api_key, cli.llm_model),
+            })
+            .await;
+            drop(guard);
+            // The database is closed. Background work still running would only
+            // write into a folder that may already belong to another daemon.
+            std::process::exit(i32::from(result.is_err()));
         }
         None => {}
     }
-
-    let data_dir = resolve_data_dir(&cli.data_dir);
 
     // Ensure data directory exists for log file
     std::fs::create_dir_all(&data_dir).ok();
@@ -278,7 +335,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Auto-update agent instructions on startup (silent, best-effort)
-    auto_update_instructions();
+    clients::refresh_instructions();
 
     // If stdin is a TTY, the user ran this directly — show help instead of hanging.
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -288,9 +345,7 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("It's designed to be launched by an MCP client, not run directly.");
         eprintln!();
         eprintln!("Quick start:");
-        eprintln!(
-            "  mentedb-mcp setup     Set up MenteDB in your editor (Copilot CLI, Cursor, etc.)"
-        );
+        eprintln!("  mentedb-mcp setup     Set up MenteDB in your editor");
         eprintln!("  mentedb-mcp login     Authenticate with MenteDB Cloud");
         eprintln!("  mentedb-mcp status    Check connection and configuration");
         eprintln!();
@@ -304,24 +359,20 @@ async fn main() -> anyhow::Result<()> {
         && let Some((api_url, token)) = load_cloud_credentials()
     {
         tracing::info!("Cloud credentials found, starting in cloud mode (no local database)");
-        return cloud_server::run(api_url, token).await;
+        return cloud_server::run(api_url, token, cli.with_hooks).await;
     }
 
-    // No cloud credentials or --local flag — fall back to local embedded database mode.
+    // No cloud credentials or --local flag: use the local database, through
+    // the daemon that owns it.
     #[cfg(feature = "local")]
     {
-        tracing::info!("Starting in local mode (embedded database)");
-
-        let config = ServerConfig::new(
-            data_dir,
-            cli.embedding_dim,
-            cli.llm_provider,
-            cli.llm_api_key,
-            cli.llm_model,
-            cli.full_tools,
-        );
-
-        server::run(config).await
+        tracing::info!("Starting in local mode");
+        let options = daemon::SessionOptions {
+            full_tools: cli.full_tools,
+            with_hooks: cli.with_hooks,
+            llm: LlmConfig::new(&cli.llm_provider, cli.llm_api_key, cli.llm_model),
+        };
+        relay::run(&data_dir, options).await
     }
 
     #[cfg(not(feature = "local"))]
@@ -335,76 +386,30 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Auto-update agent instructions on startup.
-/// Checks all known instruction file paths and updates any with stale version markers.
-/// Runs silently — errors are logged but never block server startup.
-fn auto_update_instructions() {
-    let home = match home_dir() {
-        Some(h) => h,
-        None => return,
-    };
-
-    let current_version = env!("CARGO_PKG_VERSION");
-    let version_marker = format!("<!-- mentedb-instructions-v{current_version} -->");
-
-    let instruction_paths = [
-        // Copilot CLI
-        format!("{home}/.copilot/copilot-instructions.md"),
-        // Cursor
-        format!("{home}/.cursor/rules/mentedb.md"),
-    ];
-
-    for path_str in &instruction_paths {
-        let path = std::path::Path::new(path_str);
-        if !path.exists() {
-            continue;
-        }
-
-        // Check if update is needed before calling append_instructions
-        let needs_update = std::fs::read_to_string(path)
-            .map(|content| !content.contains(&version_marker))
-            .unwrap_or(false);
-
-        if !needs_update {
-            continue;
-        }
-
-        let old_version = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|c| {
-                c.lines()
-                    .find(|l| l.contains("<!-- mentedb-instructions-v"))
-                    .and_then(|l| {
-                        l.trim()
-                            .strip_prefix("<!-- mentedb-instructions-v")
-                            .and_then(|s| s.strip_suffix(" -->"))
-                            .map(String::from)
-                    })
-            })
-            .unwrap_or_else(|| "unknown".to_string());
-
-        match append_instructions(path, false, false) {
-            Ok(()) => {
-                tracing::info!(
-                    path = %path.display(),
-                    from = %old_version,
-                    to = %current_version,
-                    "auto-updated agent instructions"
-                );
-            }
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "auto-update instructions failed");
-            }
-        }
-    }
+/// Log to a daily file in the data directory, for as long as the guard lives.
+fn log_to_file(data_dir: &Path, name: &str) -> non_blocking::WorkerGuard {
+    std::fs::create_dir_all(data_dir).ok();
+    let (writer, guard) = non_blocking(tracing_appender::rolling::daily(data_dir, name));
+    tracing_subscriber::registry()
+        .with(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
+        .with(fmt::layer().with_writer(writer).with_ansi(false))
+        .init();
+    guard
 }
 
-const TOOL_NAMES: &[&str] = &[
-    "process_turn",
-    "store_memory",
-    "search_memories",
-    "forget_memory",
-];
+/// Server instructions for a client whose hooks store the turns: everything
+/// but the part about calling process_turn.
+fn instructions_with_hooks(text: &str) -> String {
+    let mut kept: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.contains("process_turn") && !l.starts_with("If pain_warnings"))
+        .collect();
+    kept.push(
+        "Hooks recall memories before each reply and store each finished turn. Use these tools \
+         only for memory work beyond that.",
+    );
+    kept.join("\n")
+}
 
 const AGENT_INSTRUCTIONS: &str = r#"# Memory
 
@@ -1071,8 +1076,8 @@ fn write_secret_file(path: &std::path::Path, contents: &str) -> anyhow::Result<(
     Ok(())
 }
 
-/// End-to-end pipeline diagnosis: answers "is memory actually working?"
-/// in one command.
+/// End-to-end pipeline diagnosis for an account: answers "is memory actually
+/// working?" in one command. Exits 1 when it is not.
 async fn run_doctor(data_dir: &std::path::Path) -> anyhow::Result<()> {
     println!("\nMenteDB doctor v{}\n", env!("CARGO_PKG_VERSION"));
     let mut problems = 0usize;
@@ -1114,97 +1119,36 @@ async fn run_doctor(data_dir: &std::path::Path) -> anyhow::Result<()> {
                 }
             }
         }
+        // A build with local mode checks that instead.
         None => {
-            println!("  [info] Not logged in: hooks use the local daemon backend.");
-            #[cfg(not(feature = "local"))]
-            {
-                problems += 1;
-                println!("  [FAIL] This build has no local mode. Run `mentedb-mcp login`.");
-            }
+            problems += 1;
+            println!("  [FAIL] Not logged in. Run `mentedb-mcp login`.");
         }
     }
 
     // 2. Claude Code hooks registered, in every config directory.
-    let home = home_dir().unwrap_or_else(|| "~".to_string());
-    let expected = [
-        "UserPromptSubmit",
-        "Stop",
-        "SessionStart",
-        "PostToolUse",
-        "PreToolUse",
-        "PreCompact",
-    ];
-    for dir in claude_config_dirs(&home) {
-        let settings_path = dir.join("settings.json");
-        match std::fs::read_to_string(&settings_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        {
-            Some(settings) => {
-                let mut missing = Vec::new();
-                for event in expected {
-                    let present = settings["hooks"][event].as_array().is_some_and(|groups| {
-                        groups.iter().any(|g| {
-                            g["hooks"].as_array().is_some_and(|hs| {
-                                hs.iter().any(|h| {
-                                    h["command"]
-                                        .as_str()
-                                        .is_some_and(|c| c.contains("mentedb-mcp"))
-                                })
-                            })
-                        })
-                    });
-                    if !present {
-                        missing.push(event);
-                    }
-                }
-                if missing.is_empty() {
-                    println!("  [ok]   Hooks in {}: all 5 registered", dir.display());
-                } else {
-                    problems += 1;
-                    println!(
-                        "  [FAIL] Hooks in {} missing: {}. Run `npx mentedb-mcp@latest setup claude-code`.",
-                        dir.display(),
-                        missing.join(", ")
-                    );
-                }
-            }
-            None => {
-                problems += 1;
-                println!(
-                    "  [warn] No Claude Code settings at {}. Run `npx mentedb-mcp@latest setup claude-code`.",
-                    settings_path.display()
-                );
-            }
+    let home = PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
+    for (path, missing, all) in clients::missing_hooks(clients::ClientId::ClaudeCode, &home) {
+        if clients::claude_plugin_on(&path, "mentedb") {
+            println!("  [ok]   Hooks: from the plugin in {}", path.display());
+        } else if missing.is_empty() {
+            println!("  [ok]   Hooks in {}: all {all} registered", path.display());
+        } else {
+            problems += 1;
+            println!(
+                "  [FAIL] Hooks in {} missing: {}. Run `npx mentedb-mcp@latest setup claude-code`.",
+                path.display(),
+                missing.join(", ")
+            );
         }
     }
 
     // 3. Recent capture activity.
-    let sessions_dir = data_dir.join("hook_sessions");
-    let newest = std::fs::read_dir(&sessions_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()))
-        .max();
-    match newest {
-        Some(t) => {
-            let ago = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-            let human = if ago < 120 {
-                format!("{ago}s ago")
-            } else if ago < 7_200 {
-                format!("{}m ago", ago / 60)
-            } else {
-                format!("{}h ago", ago / 3_600)
-            };
-            println!("  [ok]   Last hook activity: {human}");
-        }
-        None => {
-            println!(
-                "  [info] No hook activity yet. Hooks fire in sessions started after setup; start a new Claude Code session."
-            );
-        }
+    match last_hook_activity(data_dir) {
+        Some(secs) => println!("  [ok]   Last hook activity: {}m ago", secs / 60),
+        None => println!(
+            "  [info] No hook activity yet. Hooks fire in sessions started after setup; start a new Claude Code session."
+        ),
     }
 
     // 4. Offline spool depth.
@@ -1238,45 +1182,36 @@ async fn run_doctor(data_dir: &std::path::Path) -> anyhow::Result<()> {
         }
     }
 
-    // 6. Local daemon, when that is the active backend.
-    #[cfg(feature = "local")]
-    if creds.is_none() {
-        match crate::daemon::read_info(data_dir) {
-            Some(info) => {
-                let url = format!("http://127.0.0.1:{}/health", info.port);
-                let healthy = reqwest::Client::new()
-                    .get(&url)
-                    .timeout(std::time::Duration::from_secs(2))
-                    .send()
-                    .await
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false);
-                if healthy {
-                    println!("  [ok]   Local daemon: running on port {}", info.port);
-                } else {
-                    println!("  [info] Local daemon: not running (auto-starts on first hook)");
-                }
-            }
-            None => println!("  [info] Local daemon: not started yet (auto-starts on first hook)"),
-        }
-    }
-
     println!();
-    if problems == 0 {
-        println!("  Everything looks healthy.");
-    } else {
-        println!("  {problems} problem(s) found. Fix the [FAIL] items above.");
+    if problems > 0 {
+        println!("  {problems} problem(s) found. Fix the items above.");
+        std::process::exit(1);
     }
+    println!("  Everything looks healthy.");
     Ok(())
 }
 
-/// Today's UTC date as YYYY-MM-DD without pulling in a date crate: the
-/// tracing_appender daily logs use this suffix.
+/// Seconds since a hook last ran.
+fn last_hook_activity(state_dir: &Path) -> Option<u64> {
+    std::fs::read_dir(state_dir.join("hook_sessions"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+        .map(|t| t.elapsed().map_or(0, |d| d.as_secs()))
+}
+
+/// Today's UTC date: the tracing_appender daily logs use this suffix.
 fn chrono_free_today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    utc_date(secs)
+}
+
+/// Seconds since the epoch as YYYY-MM-DD, without pulling in a date crate.
+fn utc_date(secs: u64) -> String {
     let days = secs / 86_400;
     // Civil-from-days (Howard Hinnant's algorithm), valid for the era we run in.
     let z = days as i64 + 719_468;
@@ -1303,7 +1238,8 @@ async fn run_sync(data_dir: &std::path::Path) -> anyhow::Result<()> {
 
     println!("\nSyncing local memories to MenteDB Cloud...\n");
 
-    let daemon = hook::backend::LocalDaemonClient::connect_or_spawn(data_dir).await?;
+    let wait = daemon_client::Wait::command();
+    let daemon = daemon_client::LocalDaemonClient::connect_or_spawn(data_dir, wait).await?;
     let export = daemon.post("/v1/export", serde_json::json!({})).await?;
     let memories = export
         .get("memories")
@@ -1381,560 +1317,87 @@ async fn run_sync(data_dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_setup(client: SetupClient, force: bool) -> anyhow::Result<()> {
-    let home = home_dir().unwrap_or_else(|| "~".to_string());
-    let binary = which_mentedb_mcp();
-
-    match client {
-        SetupClient::Copilot => setup_copilot(&home, &binary, force),
-        SetupClient::Claude => setup_claude(&home, &binary, force),
-        SetupClient::Cursor => setup_cursor(&home, &binary, force),
-        SetupClient::ClaudeCode => setup_claude_code(&home, &binary, force),
-    }
-}
-
-/// Configure Claude Code (the CLI) with lifecycle hooks instead of MCP.
-///
-/// Hooks cost zero tool-schema tokens and run deterministically every turn:
-/// UserPromptSubmit injects recalled context, Stop stores the completed turn,
-/// SessionStart injects the user profile (including right after compaction).
-fn setup_claude_code(home: &str, binary: &str, force: bool) -> anyhow::Result<()> {
-    println!("\nSetting up MenteDB hooks for Claude Code...\n");
-
-    let hook_command = if binary == "npx" {
-        "npx -y mentedb-mcp@latest hook".to_string()
-    } else {
-        format!("{binary} hook")
-    };
-
-    // Install into every Claude config directory on the machine, so users
-    // with separate work and personal configs get hooks in all of them.
-    for dir in claude_config_dirs(home) {
-        eprintln!("  Claude config: {}", dir.display());
-        install_claude_code_hooks(&dir.join("settings.json"), &hook_command, force)?;
-    }
-
-    println!("\nDone. MenteDB now runs on every Claude Code turn via hooks:");
-    println!("  UserPromptSubmit  recalls context for the prompt");
-    println!("  PostToolUse       captures significant actions as they happen");
-    println!("  PreToolUse        surfaces action rules before git commits and PRs");
-    println!("  Stop              stores the completed turn");
-    println!("  PreCompact        flushes memory before context is compacted");
-    println!("  SessionStart      injects your profile and standing rules");
-    println!("\nBackend: cloud when logged in (mentedb-mcp login), otherwise a");
-    println!("local daemon that starts automatically on first use.");
-    println!("\nRestart any open Claude Code sessions to activate.");
-    Ok(())
-}
-
-/// The hook subcommands a current install registers. Used by the self-update
-/// reconcile to detect a settings file written by an older version.
-const HOOK_SUBCOMMANDS: [&str; 6] = [
-    "user-prompt",
-    "stop",
-    "session-start",
-    "post-tool-use",
-    "pre-tool-use",
-    "pre-compact",
-];
-
-/// Reconcile installed Claude Code hooks with this binary version.
-///
-/// The npx launcher auto-updates the binary on every hook invocation, but
-/// the hook registrations in settings.json only change when something
-/// rewrites them, so a release that adds a hook event never reaches users
-/// who set up earlier. This runs from the SessionStart hook and closes that
-/// gap: once per binary version (marker file in the data dir), only in
-/// settings files that already carry mentedb hooks (running setup was the
-/// consent), only when a registration is actually missing, and add-only
-/// through the idempotent installer which never touches non mentedb hooks.
-/// Returns the settings paths it changed; every failure is skipped silently
-/// because this runs inside a hook that must never break the session.
-pub(crate) fn ensure_hooks_current(data_dir: &std::path::Path) -> Vec<String> {
-    let mut updated = Vec::new();
-    let marker = data_dir.join("hooks_version");
-    let current = env!("CARGO_PKG_VERSION");
-    if std::fs::read_to_string(&marker)
-        .map(|v| v.trim() == current)
-        .unwrap_or(false)
-    {
-        return updated;
-    }
-    let Some(home) = home_dir() else {
-        return updated;
-    };
-    let binary = which_mentedb_mcp();
-    let hook_command = if binary == "npx" {
-        "npx -y mentedb-mcp@latest hook".to_string()
-    } else {
-        format!("{binary} hook")
-    };
-    for dir in claude_config_dirs(&home) {
-        let settings_path = dir.join("settings.json");
-        let Ok(raw) = std::fs::read_to_string(&settings_path) else {
-            continue;
-        };
-        // Consent guard: reconcile only where the user already installed
-        // mentedb hooks; never add hooks to a profile setup never touched.
-        if !raw.contains("mentedb-mcp") {
-            continue;
-        }
-        // Rewrite only when a registration is actually missing, so an
-        // up-to-date settings file is never touched (rewriting reorders
-        // keys and churns diffs for no reason).
-        let missing = HOOK_SUBCOMMANDS
-            .iter()
-            .any(|sub| !raw.contains(&format!("hook {sub}")));
-        if !missing {
-            continue;
-        }
-        if install_claude_code_hooks(&settings_path, &hook_command, false).is_ok() {
-            updated.push(settings_path.display().to_string());
-        }
-    }
-    let _ = std::fs::write(&marker, current);
-    updated
-}
-
-fn install_claude_code_hooks(
-    settings_path: &std::path::Path,
-    hook_command: &str,
+fn run_setup(
+    client: clients::ClientId,
     force: bool,
+    local: bool,
+    data_dir: &Path,
+    claude_facts: bool,
 ) -> anyhow::Result<()> {
-    let raw = std::fs::read_to_string(settings_path).unwrap_or_else(|_| "{}".to_string());
-    let mut settings: serde_json::Value =
-        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
-    if !settings.is_object() {
-        settings = serde_json::json!({});
-    }
-
-    let hooks = settings
-        .as_object_mut()
-        .expect("settings is an object")
-        .entry("hooks")
-        .or_insert_with(|| serde_json::json!({}));
-    if !hooks.is_object() {
-        *hooks = serde_json::json!({});
-    }
-
-    // (event, subcommand, matcher, timeout seconds). The timeout matters for
-    // PreToolUse: it runs directly in front of the user's tool call and the
-    // client's default hook timeout is far too long to risk there; 5 seconds
-    // caps the worst case while the hook's internal budget keeps the normal
-    // case near-instant and fail-open.
-    let events: [(&str, &str, &str, Option<u64>); 6] = [
-        ("UserPromptSubmit", "user-prompt", "", None),
-        ("Stop", "stop", "", None),
-        (
-            "SessionStart",
-            "session-start",
-            "startup|resume|compact",
-            None,
-        ),
-        (
-            "PostToolUse",
-            "post-tool-use",
-            "Write|Edit|MultiEdit|NotebookEdit|Bash",
-            None,
-        ),
-        ("PreToolUse", "pre-tool-use", "Bash", Some(5)),
-        ("PreCompact", "pre-compact", "", None),
-    ];
-
-    for (event, subcommand, matcher, timeout) in events {
-        let command = format!("{hook_command} {subcommand}");
-        let entries = hooks
-            .as_object_mut()
-            .expect("hooks is an object")
-            .entry(event)
-            .or_insert_with(|| serde_json::json!([]));
-        if !entries.is_array() {
-            *entries = serde_json::json!([]);
-        }
-        let arr = entries.as_array_mut().expect("entries is an array");
-
-        let already = arr.iter().any(|group| {
-            group["hooks"].as_array().is_some_and(|hs| {
-                hs.iter().any(|h| {
-                    h["command"]
-                        .as_str()
-                        .is_some_and(|c| c.contains("mentedb-mcp") && c.contains(subcommand))
-                })
-            })
-        });
-        if already && !force {
-            eprintln!("  [skip] {event} hook already configured");
-            continue;
-        }
-        if already && force {
-            arr.retain(|group| {
-                !group["hooks"].as_array().is_some_and(|hs| {
-                    hs.iter().any(|h| {
-                        h["command"]
-                            .as_str()
-                            .is_some_and(|c| c.contains("mentedb-mcp"))
-                    })
-                })
-            });
-        }
-
-        let mut hook_entry = serde_json::json!({ "type": "command", "command": command });
-        if let Some(secs) = timeout {
-            hook_entry["timeout"] = serde_json::json!(secs);
-        }
-        let mut group = serde_json::json!({ "hooks": [hook_entry] });
-        if !matcher.is_empty() {
-            group["matcher"] = serde_json::json!(matcher);
-        }
-        arr.push(group);
-        eprintln!("  [added] {event} hook");
-    }
-
-    if let Some(parent) = settings_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(settings_path, serde_json::to_string_pretty(&settings)?)?;
-    eprintln!("  [updated] {}", settings_path.display());
-    Ok(())
-}
-
-fn which_mentedb_mcp() -> String {
-    // If running via npx, use "npx" as the command so it stays version-proof.
-    // npx sets npm_execpath and npm_lifecycle_event env vars.
-    let is_npx = std::env::var("npm_execpath").is_ok()
-        || std::env::current_exe()
-            .ok()
-            .and_then(|p| p.to_str().map(String::from))
-            .is_some_and(|p| p.contains(".npm/_npx") || p.contains("npx"));
-
-    if is_npx {
-        return "npx".to_string();
-    }
-
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(String::from))
-        .unwrap_or_else(|| "mentedb-mcp".to_string())
-}
-
-fn write_if_missing(path: &std::path::Path, content: &str, label: &str) -> anyhow::Result<bool> {
-    if path.exists() {
-        eprintln!("  [skip] {label} already exists: {}", path.display());
-        Ok(false)
-    } else {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, content)?;
-        eprintln!("  [created] {label}: {}", path.display());
-        Ok(true)
-    }
-}
-
-fn merge_mcp_config(path: &std::path::Path, binary: &str, force: bool) -> anyhow::Result<()> {
-    let allow_list: Vec<&str> = TOOL_NAMES.to_vec();
-
-    // When running via npx, use "npx" as command and prepend package args
-    let (command, base_args) = if binary == "npx" {
-        ("npx", vec!["-y", "mentedb-mcp@latest"])
-    } else {
-        (binary, vec![])
-    };
-
-    let mut mentedb_entry = serde_json::json!({
-        "command": command,
-        "args": base_args,
-        "alwaysAllow": allow_list,
-    });
-
-    // If LLM env vars are set, include them so MCP clients pass them through
-    let mut env_vars = serde_json::Map::new();
-    if let Ok(provider) = std::env::var("MENTEDB_LLM_PROVIDER") {
-        env_vars.insert(
-            "MENTEDB_LLM_PROVIDER".to_string(),
-            serde_json::Value::String(provider),
+    let home = PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
+    let name = clients::name(client);
+    // A client set up for local memory stays local unless it is taken out.
+    let was_local = clients::installed(client, &home) == Some(true);
+    if was_local && !local {
+        println!("{name} uses local memory and stays that way.");
+        println!(
+            "To use an account instead, run `mentedb-mcp uninstall {}` first.",
+            clients::key(client)
         );
     }
-    if let Ok(key) = std::env::var("MENTEDB_LLM_API_KEY") {
-        env_vars.insert(
-            "MENTEDB_LLM_API_KEY".to_string(),
-            serde_json::Value::String(key),
-        );
-    } else if let Ok(key) = std::env::var("OPENAI_API_KEY") {
-        env_vars.insert("OPENAI_API_KEY".to_string(), serde_json::Value::String(key));
-    }
-    if let Ok(model) = std::env::var("MENTEDB_LLM_MODEL") {
-        env_vars.insert(
-            "MENTEDB_LLM_MODEL".to_string(),
-            serde_json::Value::String(model),
-        );
-    }
-    if !env_vars.is_empty() {
-        mentedb_entry
-            .as_object_mut()
-            .unwrap()
-            .insert("env".to_string(), serde_json::Value::Object(env_vars));
-    }
-
-    let mut config: serde_json::Value = if path.exists() {
-        let content = std::fs::read_to_string(path)?;
-        serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-
-    let servers = config
-        .as_object_mut()
-        .unwrap()
-        .entry("mcpServers")
-        .or_insert_with(|| serde_json::json!({}));
-
-    let existing = servers.get("mentedb").cloned();
-    if existing.is_some() && !force {
-        eprintln!("  [skip] mentedb already in MCP config: {}", path.display());
-    } else {
-        // When updating, preserve user-configured args and env.
-        if let Some(old) = &existing
-            && let Some(old_obj) = old.as_object()
+    if local || was_local {
+        #[cfg(feature = "local")]
+        return local::setup(client, data_dir, claude_facts);
+        #[cfg(not(feature = "local"))]
         {
-            let new_obj = mentedb_entry.as_object_mut().unwrap();
-
-            // Extract user args from old config (skip npx prefix args like "-y", "mentedb-mcp@latest")
-            if let Some(old_args) = old_obj.get("args").and_then(|a| a.as_array()) {
-                let user_args: Vec<&serde_json::Value> = old_args
-                    .iter()
-                    .filter(|a| {
-                        let s = a.as_str().unwrap_or_default();
-                        // Skip npx meta-args; keep user args like --data-dir, --llm-provider
-                        s != "-y" && !s.starts_with("mentedb-mcp")
-                    })
-                    .collect();
-
-                if !user_args.is_empty() {
-                    let new_args = new_obj
-                        .get_mut("args")
-                        .and_then(|a| a.as_array_mut())
-                        .unwrap();
-                    for arg in user_args {
-                        new_args.push(arg.clone());
-                    }
-                }
-            }
-
-            // Merge env: keep old vars, overlay new ones
-            if let Some(old_env) = old_obj.get("env").and_then(|e| e.as_object()) {
-                let new_env = new_obj
-                    .entry("env")
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(new_env_obj) = new_env.as_object_mut() {
-                    for (k, v) in old_env {
-                        new_env_obj.entry(k.clone()).or_insert(v.clone());
-                    }
-                }
-            }
+            let _ = (data_dir, claude_facts);
+            anyhow::bail!("This build has no local mode.");
         }
-        servers
-            .as_object_mut()
-            .unwrap()
-            .insert("mentedb".to_string(), mentedb_entry);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_string_pretty(&config)?)?;
-        let verb = if existing.is_some() {
-            "updated"
-        } else {
-            "created"
-        };
-        eprintln!("  [{verb}] MCP config: {}", path.display());
     }
 
+    println!("\nSetting up MenteDB for {name}...\n");
+    let launch = clients::Launch::current();
+    let changes = clients::plan_setup(client, &home, &launch, force)?;
+    if changes.is_empty() {
+        println!("  Already set up, nothing to change.");
+    }
+    for change in changes {
+        change.apply()?;
+        println!("  [ok] {}", change.path.display());
+    }
+    println!("\nDone.");
+    if !clients::has_known_place(client, &home)
+        && let Some(entry) = clients::manual_entry(client, &launch)
+    {
+        println!(
+            "Where {name} keeps its settings on this system is not documented. Add this to them:\n\n{entry}\n"
+        );
+    }
+    for step in clients::next_steps(client) {
+        println!("  - {step}");
+    }
+    if load_cloud_credentials().is_none() {
+        println!("\nTo sync memories across devices, run: mentedb-mcp login");
+        println!(
+            "To keep them on this machine, run: mentedb-mcp setup {} --local",
+            clients::key(client)
+        );
+    }
     Ok(())
 }
 
-fn append_instructions(
-    path: &std::path::Path,
-    interactive: bool,
-    force: bool,
+async fn run_uninstall(
+    client: clients::ClientId,
+    data_dir: &Path,
+    delete_data: bool,
 ) -> anyhow::Result<()> {
-    let version_marker = format!(
-        "<!-- mentedb-instructions-v{} -->",
-        env!("CARGO_PKG_VERSION")
-    );
-
-    if path.exists() {
-        let content = std::fs::read_to_string(path)?;
-        if content.contains(&version_marker) && !force {
-            eprintln!(
-                "  [skip] instructions already up-to-date: {}",
-                path.display()
+    #[cfg(feature = "local")]
+    return local::uninstall(client, data_dir, delete_data).await;
+    #[cfg(not(feature = "local"))]
+    {
+        let _ = data_dir;
+        if delete_data {
+            anyhow::bail!(
+                "This build has no local mode, so there are no local memories to delete."
             );
-            return Ok(());
         }
-
-        // Extract old version for display
-        let old_version = content
-            .lines()
-            .find(|l| l.contains("<!-- mentedb-instructions-v"))
-            .and_then(|l| {
-                l.trim()
-                    .strip_prefix("<!-- mentedb-instructions-v")
-                    .and_then(|s| s.strip_suffix(" -->"))
-            })
-            .unwrap_or("unknown");
-
-        // Extract the current MenteDB block to detect user edits
-        let has_mentedb_block =
-            content.contains("# Memory\n\nYou have persistent memory via MenteDB");
-
-        // Check for user customizations inside the MenteDB block
-        let user_customized = if has_mentedb_block {
-            let start = content
-                .find("# Memory\n\nYou have persistent memory via MenteDB")
-                .unwrap();
-            let rest = &content[start..];
-            let end = rest
-                .find("\n# ")
-                .map(|i| start + i)
-                .unwrap_or(content.len());
-            let old_block = &content[start..end];
-            // Compare with what the old version would have had
-            // If user edited the block, the content won't match a clean install
-            // Simple heuristic: check for lines not in AGENT_INSTRUCTIONS
-            let agent_lines: std::collections::HashSet<&str> =
-                AGENT_INSTRUCTIONS.lines().map(|l| l.trim()).collect();
-            old_block
-                .lines()
-                .any(|l| !l.trim().is_empty() && !agent_lines.contains(l.trim()))
-        } else {
-            false
-        };
-
-        if interactive {
-            eprintln!(
-                "\n  Agent instructions update: v{} → v{}",
-                old_version,
-                env!("CARGO_PKG_VERSION")
-            );
-            eprintln!("  File: {}", path.display());
-
-            // Show the full instructions that will be written
-            eprintln!("\n  ┌─── Instructions to be written ───────────────────────────");
-            for line in AGENT_INSTRUCTIONS.lines() {
-                eprintln!("  │ {line}");
-            }
-            eprintln!("  └─────────────────────────────────────────────────────────");
-
-            if user_customized {
-                eprintln!("\n  [warn] Your file has custom edits inside the MenteDB block.");
-                eprintln!(
-                    "         These will be replaced. Your content OUTSIDE the block is preserved."
-                );
-                eprintln!("         A backup will be saved to: {}.bak", path.display());
-            }
-
-            eprint!("\n  Apply these instructions? [Y/n] ");
-            let mut input = String::new();
-            std::io::stdin().read_line(&mut input)?;
-            let input = input.trim().to_lowercase();
-            if input == "n" || input == "no" {
-                eprintln!("  [skip] user declined update");
-                return Ok(());
-            }
-
-            // Create backup if user has customizations
-            if user_customized {
-                let backup_path = path.with_extension("md.bak");
-                std::fs::copy(path, &backup_path)?;
-                eprintln!("  [backup] saved to: {}", backup_path.display());
-            }
+        let home = PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
+        for change in clients::plan_removal(client, &home)? {
+            change.apply()?;
+            println!("  [removed] MenteDB from {}", change.path.display());
         }
-
-        // Remove old MenteDB instructions block, preserve everything else
-        let cleaned = if has_mentedb_block {
-            let start = content
-                .find("# Memory\n\nYou have persistent memory via MenteDB")
-                .unwrap();
-            let rest = &content[start..];
-            let end = rest
-                .find("\n# ")
-                .map(|i| start + i)
-                .unwrap_or(content.len());
-            // Also remove old version marker line above the block
-            let mut prefix_end = start;
-            if let Some(marker_start) = content[..start].rfind("<!-- mentedb-instructions-v") {
-                prefix_end = marker_start;
-            }
-            let prefix = content[..prefix_end].trim_end().to_string();
-            let suffix = content[end..].to_string();
-            format!("{prefix}\n{suffix}")
-        } else {
-            content
-        };
-
-        let updated = format!(
-            "{}\n\n{version_marker}\n{AGENT_INSTRUCTIONS}",
-            cleaned.trim_end()
-        );
-        std::fs::write(path, updated)?;
-        eprintln!(
-            "  [updated] refreshed MenteDB instructions: {}",
-            path.display()
-        );
-    } else {
-        let content = format!("{version_marker}\n{AGENT_INSTRUCTIONS}");
-        write_if_missing(path, &content, "agent instructions")?;
+        Ok(())
     }
-    Ok(())
-}
-
-fn setup_copilot(home: &str, binary: &str, force: bool) -> anyhow::Result<()> {
-    println!("\nSetting up MenteDB for GitHub Copilot CLI...\n");
-
-    let copilot_dir = std::path::PathBuf::from(home).join(".copilot");
-    merge_mcp_config(&copilot_dir.join("mcp-config.json"), binary, force)?;
-    append_instructions(&copilot_dir.join("copilot-instructions.md"), true, force)?;
-
-    println!("\nDone! Restart Copilot CLI to activate MenteDB memory.");
-    println!("\nTo sync memories across devices, run: mentedb-mcp login");
-    Ok(())
-}
-
-fn setup_claude(home: &str, binary: &str, force: bool) -> anyhow::Result<()> {
-    println!("\nSetting up MenteDB for Claude Desktop...\n");
-
-    let config_dir = if cfg!(target_os = "macos") {
-        std::path::PathBuf::from(home).join("Library/Application Support/Claude")
-    } else if cfg!(target_os = "windows") {
-        std::env::var("APPDATA")
-            .map(|d| std::path::PathBuf::from(d).join("Claude"))
-            .unwrap_or_else(|_| std::path::PathBuf::from(home).join("AppData/Roaming/Claude"))
-    } else {
-        // Linux: ~/.config/Claude
-        std::path::PathBuf::from(home).join(".config/Claude")
-    };
-    merge_mcp_config(
-        &config_dir.join("claude_desktop_config.json"),
-        binary,
-        force,
-    )?;
-
-    println!("\nDone! Restart Claude Desktop to activate MenteDB memory.");
-    println!("Note: Claude Desktop reads server instructions automatically from the MCP server.");
-    println!("\nTo sync memories across devices, run: mentedb-mcp login");
-    Ok(())
-}
-
-fn setup_cursor(home: &str, binary: &str, force: bool) -> anyhow::Result<()> {
-    println!("\nSetting up MenteDB for Cursor...\n");
-
-    let cursor_dir = std::path::PathBuf::from(home).join(".cursor");
-    merge_mcp_config(&cursor_dir.join("mcp.json"), binary, force)?;
-    append_instructions(&cursor_dir.join("rules/mentedb.md"), true, force)?;
-
-    println!("\nDone! Restart Cursor to activate MenteDB memory.");
-    println!("\nTo sync memories across devices, run: mentedb-mcp login");
-    Ok(())
 }
 
 #[cfg(test)]

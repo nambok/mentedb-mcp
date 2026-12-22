@@ -43,7 +43,30 @@ impl MenteDbServer {
                     include_metadata: true,
                 };
 
-                let window = ContextAssembler::assemble(scored_memories, vec![], &config);
+                let window = if matches!(config.format, OutputFormat::Delta) {
+                    let mut sent = self.sent_context.lock().await;
+                    let before = sent.last_served.clone();
+                    let matched: Vec<MemoryId> =
+                        scored_memories.iter().map(|sm| sm.memory.id).collect();
+                    let window = ContextAssembler::assemble_delta(
+                        scored_memories,
+                        vec![],
+                        &mut sent,
+                        &config,
+                    );
+                    // The engine counts every match as sent. What did not fit
+                    // the budget was not, and has to come next time.
+                    let served: Vec<MemoryId> = window
+                        .blocks
+                        .iter()
+                        .flat_map(|b| b.memories.iter().map(|sm| sm.memory.id))
+                        .chain(matched.into_iter().filter(|id| before.contains(id)))
+                        .collect();
+                    sent.update(&served);
+                    window
+                } else {
+                    ContextAssembler::assemble(scored_memories, vec![], &config)
+                };
 
                 let blocks_json: Vec<serde_json::Value> = window
                     .blocks

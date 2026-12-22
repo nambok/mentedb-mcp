@@ -111,8 +111,11 @@ pub struct CloudMenteDbServer {
 }
 
 impl CloudMenteDbServer {
-    pub fn new(client: CloudClient) -> Self {
-        let tool_router = Self::tool_router();
+    pub fn new(client: CloudClient, with_hooks: bool) -> Self {
+        let mut tool_router = Self::tool_router();
+        if with_hooks {
+            tool_router.remove_route("process_turn");
+        }
         Self {
             client,
             tool_router,
@@ -223,15 +226,7 @@ impl CloudMenteDbServer {
 
 impl ServerHandler for CloudMenteDbServer {
     fn get_info(&self) -> InitializeResult {
-        InitializeResult::new(
-            ServerCapabilities::builder().enable_tools().build(),
-        )
-        .with_server_info(Implementation::new(
-            "mentedb-mcp",
-            env!("CARGO_PKG_VERSION"),
-        ))
-        .with_instructions(
-            "MenteDB gives you persistent memory across sessions. You have 5 tools:\n\
+        let instructions = "MenteDB gives you persistent memory across sessions. Your tools:\n\
              \n\
              1. process_turn: Call on EVERY turn. Pass user_message + assistant_response (can be empty). Returns past context, stores the turn, reports contradictions.\n\
              2. store_memory: Save important facts (preferences, decisions, corrections). Add type + tags. Use scope: 'always' for critical rules that must be surfaced every turn (e.g. 'never do X').\n\
@@ -245,8 +240,18 @@ impl ServerHandler for CloudMenteDbServer {
              QUALITY: One fact per memory. Self-contained. Include project context. Under 200 words. Don't store chitchat, temp info, or large code blocks.\n\
              USE THE CONTEXT: process_turn returns summaries with IDs. Reference them. Call search_memories(id) for full text.\n\
              If pain_warnings are returned, WARN the user. If contradictions > 0, flag it.\n\
-             RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.",
-        )
+             RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.";
+        let instructions = if self.tool_router.has_route("process_turn") {
+            instructions.to_string()
+        } else {
+            crate::instructions_with_hooks(instructions)
+        };
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "mentedb-mcp",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(instructions)
     }
 
     async fn list_tools(
@@ -268,9 +273,9 @@ impl ServerHandler for CloudMenteDbServer {
 }
 
 /// Start the cloud-mode MCP server on stdio transport.
-pub async fn run(api_url: String, token: String) -> anyhow::Result<()> {
+pub async fn run(api_url: String, token: String, with_hooks: bool) -> anyhow::Result<()> {
     let client = CloudClient::new(api_url, token);
-    let server = CloudMenteDbServer::new(client);
+    let server = CloudMenteDbServer::new(client, with_hooks);
 
     tracing::info!("Starting cloud MCP server on stdio transport (no local database)");
 

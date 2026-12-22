@@ -63,6 +63,56 @@ fn user_prompt_budget() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// How long recall waits for a local daemon that is loading its model.
+const DAEMON_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Fewer waiting turns than this are not worth a line in every session.
+const FACTS_NOTICE_FROM: u64 = 10;
+
+/// How a hook was called.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Use the local database even with cloud credentials present.
+    pub local: bool,
+    /// Tell the assistant when stored turns wait to be turned into facts.
+    pub claude_facts: bool,
+    /// The client running the hook: what it sends and accepts differs.
+    pub client: HookClient,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum HookClient {
+    #[default]
+    ClaudeCode,
+    Codex,
+    Gemini,
+}
+
+impl HookClient {
+    /// Print context for the assistant, as this client expects it.
+    fn inject(self, event: &str, text: &str, borrowed: bool) {
+        // Claude Code takes a session's context as plain text. Another client
+        // that runs its hooks only takes JSON.
+        if self == HookClient::ClaudeCode && !borrowed && event == "SessionStart" {
+            println!("{text}");
+            return;
+        }
+        let event = match (self, event) {
+            (HookClient::Gemini, "UserPromptSubmit") => "BeforeAgent",
+            (_, e) => e,
+        };
+        println!(
+            "{}",
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": event,
+                    "additionalContext": text,
+                }
+            })
+        );
+    }
+}
+
 /// Rules requested per action; mirrors the server side default and keeps the
 /// injected block small.
 const ACTION_RULES_MAX: usize = 6;
@@ -143,11 +193,31 @@ fn save_state(data_dir: &Path, session_id: &str, state: &SessionState) {
 
 /// Entry point for `mentedb-mcp hook <event>`. Never returns an error to the
 /// caller: hooks must not break the client.
-pub async fn run(event: HookEvent, data_dir: PathBuf, force_local: bool) -> anyhow::Result<()> {
-    if let Err(e) = run_inner(event, &data_dir, force_local).await {
+pub async fn run(event: HookEvent, data_dir: PathBuf, options: Options) -> anyhow::Result<()> {
+    if let Err(e) = run_inner(event, &data_dir, options).await {
         tracing::warn!(event = ?event, error = %e, "hook failed, client unaffected");
     }
+    // These clients want valid JSON back from the end of a turn.
+    if matches!(event, HookEvent::Stop) && options.client != HookClient::ClaudeCode {
+        println!("{{}}");
+    }
     Ok(())
+}
+
+/// Where hooks keep their own files: the queue, the sessions, the markers.
+fn state_dir(data_dir: &Path, local: bool) -> PathBuf {
+    if !local {
+        return data_dir.to_path_buf();
+    }
+    let dir = crate::state::local_dir(data_dir);
+    std::fs::create_dir_all(&dir).ok();
+    // Earlier versions kept both queues in one place. Without an account the
+    // entries there can only be local ones.
+    #[cfg(feature = "local")]
+    if crate::load_cloud_credentials().is_none() {
+        spool::adopt(data_dir, &dir);
+    }
+    dir
 }
 
 /// Collapse duplicate hook invocations. A marketplace plugin install and a
@@ -165,9 +235,10 @@ fn is_duplicate_fire(data_dir: &Path, event: &HookEvent, raw: &str) -> bool {
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     raw.hash(&mut hasher);
-    let marker = data_dir
-        .join("hook_dedup")
-        .join(format!("{event:?}-{:016x}", hasher.finish()));
+    let dir = data_dir.join("hook_dedup");
+    let marker = dir.join(format!("{event:?}-{:016x}", hasher.finish()));
+    // Both copies run at the same moment: only one may find no marker.
+    let _lock = crate::state::lock_file(&data_dir.join("hook_dedup.lock")).ok();
 
     if let Ok(meta) = std::fs::metadata(&marker)
         && let Ok(modified) = meta.modified()
@@ -176,19 +247,17 @@ fn is_duplicate_fire(data_dir: &Path, event: &HookEvent, raw: &str) -> bool {
         return true;
     }
 
-    if let Some(dir) = marker.parent() {
-        std::fs::create_dir_all(dir).ok();
-        // Opportunistic prune so the marker dir stays a handful of files.
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let stale = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .map(|m| m.elapsed().map(|age| age > WINDOW * 12).unwrap_or(true))
-                    .unwrap_or(true);
-                if stale {
-                    std::fs::remove_file(entry.path()).ok();
-                }
+    std::fs::create_dir_all(&dir).ok();
+    // Opportunistic prune so the marker dir stays a handful of files.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|m| m.elapsed().map(|age| age > WINDOW * 12).unwrap_or(true))
+                .unwrap_or(true);
+            if stale {
+                std::fs::remove_file(entry.path()).ok();
             }
         }
     }
@@ -196,13 +265,101 @@ fn is_duplicate_fire(data_dir: &Path, event: &HookEvent, raw: &str) -> bool {
     false
 }
 
-async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyhow::Result<()> {
+/// The reply that ends a turn. Clients send it along; where one does not, it is
+/// the last thing the assistant wrote in the transcript.
+fn assistant_reply(payload: &serde_json::Value) -> String {
+    let field = |k: &str| payload.get(k).and_then(|v| v.as_str());
+    if let Some(reply) = field("last_assistant_message").or_else(|| field("prompt_response")) {
+        return reply.to_string();
+    }
+    let Some(raw) = field("transcript_path").and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return String::new();
+    };
+    raw.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        // Not into the turn before.
+        .take_while(|m| !(m["type"] == "user" && m["message"]["content"].is_string()))
+        .filter(|m| m["type"] == "assistant")
+        .find_map(|m| {
+            let content = &m["message"]["content"];
+            let text = match content.as_str() {
+                Some(text) => text.to_string(),
+                None => content
+                    .as_array()?
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            (!text.trim().is_empty()).then_some(text)
+        })
+        .unwrap_or_default()
+}
+
+/// Put `line` above `text`.
+fn prepend(line: String, text: String) -> String {
+    if text.is_empty() {
+        line
+    } else {
+        format!("{line}\n\n{text}")
+    }
+}
+
+/// Remember why recall did not reach the prompt, for `doctor`, until it does.
+fn record_recall(dir: &Path, local: bool, missed: Option<String>) {
+    if !local {
+        return;
+    }
+    match missed {
+        Some(reason) => crate::state::set_problem(dir, crate::state::RECALL, &reason),
+        None => crate::state::clear_problem(dir, crate::state::RECALL),
+    }
+}
+
+/// One line for a session that starts while local memory cannot answer yet.
+#[cfg(feature = "local")]
+fn not_ready_line(e: &anyhow::Error) -> Option<String> {
+    use crate::daemon_client::NotReady;
+    Some(match e.downcast_ref::<NotReady>()? {
+        NotReady::Starting(state) => format!(
+            "MenteDB: local memory is being set up ({state}). Turns are saved meanwhile and can \
+             be recalled once it is ready."
+        ),
+        NotReady::Failed(reason) => format!(
+            "MenteDB: local memory is not running: {reason} Turns are kept and stored once it \
+             runs. Tell the user to run `mentedb-mcp doctor --local`."
+        ),
+    })
+}
+
+#[cfg(not(feature = "local"))]
+fn not_ready_line(_: &anyhow::Error) -> Option<String> {
+    None
+}
+
+async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow::Result<()> {
+    let local = Backend::is_local(options.local);
+    let dir = state_dir(db_dir, local);
+    let data_dir = dir.as_path();
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw).ok();
+    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    let borrowed_by = match options.client {
+        HookClient::ClaudeCode => crate::clients::borrowed_by(&payload),
+        _ => None,
+    };
+    if let Some(client) = borrowed_by
+        && let Some(home) = crate::home_dir()
+        && crate::clients::installed(client, Path::new(&home)).is_some()
+    {
+        // It has its own way to memory; this one would be the second.
+        return Ok(());
+    }
+    let borrowed = borrowed_by.is_some();
     if is_duplicate_fire(data_dir, &event, &raw) {
         return Ok(());
     }
-    let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
     let session_id = payload
         .get("session_id")
         .and_then(|v| v.as_str())
@@ -250,8 +407,9 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // hook limit. A slow or unreachable backend must never hold the
             // user's prompt: past the budget the prompt goes through with no
             // recalled context (the turn itself is still captured at Stop).
+            let mut missed: Option<String> = None;
             let recall = async {
-                let backend = Backend::resolve(data_dir, force_local).await?;
+                let backend = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await?;
                 // Native path: the engine owns selection (session exclusion,
                 // ledger, knee, MMR, quotas, pinned bypass). Fallback: raw
                 // recall shaped by the local heuristic filter, for backends
@@ -282,8 +440,7 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                         }
                         Err(e) => {
                             record_auth_state(data_dir, Some(&e));
-                            tracing::warn!(error = %e, "context recall failed");
-                            (None, Vec::new())
+                            return Err(e);
                         }
                     },
                 })
@@ -293,16 +450,20 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                 Ok(Ok(found)) => found,
                 Ok(Err(e)) => {
                     tracing::warn!(error = %e, "context recall failed");
+                    missed = Some(e.to_string());
                     (None, Vec::new())
                 }
                 Err(_) => {
+                    let budget_ms = user_prompt_budget().as_millis() as u64;
                     tracing::warn!(
-                        budget_ms = user_prompt_budget().as_millis() as u64,
+                        budget_ms,
                         "context recall over budget, prompt sent without recalled context"
                     );
+                    missed = Some(format!("it took longer than {budget_ms} ms"));
                     (None, Vec::new())
                 }
             };
+            record_recall(data_dir, local, missed);
 
             let mut text = String::new();
             if let Some(ctx) = &ctx {
@@ -320,32 +481,16 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                 text = format_context(ctx).unwrap_or_default();
             }
             if let Some(notice) = auth_notice(data_dir) {
-                text = if text.is_empty() {
-                    notice
-                } else {
-                    format!("{notice}\n\n{text}")
-                };
+                text = prepend(notice, text);
             }
             // Surface a stalled write spool in the session itself, so a sync
             // outage is visible immediately instead of silently dropping turns
             // for hours. Prepended above any recalled context so it reads first.
-            if let Some(warning) = spool_notice(data_dir) {
-                text = if text.is_empty() {
-                    warning
-                } else {
-                    format!("{warning}\n\n{text}")
-                };
+            if let Some(warning) = spool_notice(data_dir, local) {
+                text = prepend(warning, text);
             }
             if !text.is_empty() {
-                println!(
-                    "{}",
-                    json!({
-                        "hookSpecificOutput": {
-                            "hookEventName": "UserPromptSubmit",
-                            "additionalContext": text,
-                        }
-                    })
-                );
+                options.client.inject("UserPromptSubmit", &text, borrowed);
             }
         }
         HookEvent::Stop => {
@@ -354,11 +499,10 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // stops verbatim transcripts bloating the store.
             // Redacted before the cut, which could otherwise leave the front half
             // of a credential unrecognisable.
-            let assistant = payload
-                .get("last_assistant_message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let assistant: String = redact(assistant).chars().take(2_000).collect();
+            let assistant: String = redact(&assistant_reply(&payload))
+                .chars()
+                .take(2_000)
+                .collect();
 
             let mut state = load_state(data_dir, &session_id);
             let Some(user_message) = state.pending_prompt.take() else {
@@ -410,10 +554,7 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                     }),
                 );
             }
-            if let Ok(backend) = Backend::resolve(data_dir, force_local).await {
-                flush_spool(data_dir, &backend).await;
-                record_auth_state(data_dir, None);
-            }
+            deliver(db_dir, data_dir, local).await?;
         }
         HookEvent::SessionStart => {
             // The npx launcher auto-updates the binary, but hook
@@ -423,10 +564,16 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // manual setup re-run. Best effort and add-only; the escape
             // hatch exists for tests and for pinning.
             let hooks_updated = if std::env::var("MENTEDB_HOOK_NO_SELF_UPDATE").is_err() {
-                crate::ensure_hooks_current(data_dir)
+                crate::clients::ensure_hooks_current(data_dir)
             } else {
                 Vec::new()
             };
+            // The ledger says what the assistant has in front of it. After
+            // /clear or a compaction that is nothing.
+            if matches!(payload["source"].as_str(), Some("clear" | "compact")) {
+                forget_injected(data_dir, &session_id);
+            }
+            let mut setup_line = None;
 
             // Resolving the backend (which may spawn and warm the local daemon)
             // must never suppress the hooks-refreshed notice below: that notice
@@ -436,7 +583,7 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // Same hard deadline as recall: a hung backend must not hold the
             // session start either.
             let fetch = async {
-                match Backend::resolve(data_dir, force_local).await {
+                match Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await {
                     Ok(backend) => match backend.session_context().await {
                         Ok(c) => {
                             record_auth_state(data_dir, None);
@@ -450,6 +597,7 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                     },
                     Err(e) => {
                         tracing::warn!(error = %e, "session backend resolve failed");
+                        setup_line = not_ready_line(&e);
                         None
                     }
                 }
@@ -464,27 +612,37 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                 .as_ref()
                 .and_then(format_session_context)
                 .unwrap_or_default();
+            let waiting = ctx
+                .as_ref()
+                .and_then(|c| c["waiting_turns"].as_u64())
+                .unwrap_or(0);
+            if options.claude_facts && waiting >= FACTS_NOTICE_FROM {
+                text = prepend(
+                    format!(
+                        "MenteDB: {waiting} stored turns are waiting to be organized into facts \
+                         (get_unprocessed_turns, then save_facts)."
+                    ),
+                    text,
+                );
+            }
+            if let Some(line) = setup_line {
+                text = prepend(line, text);
+            }
             if let Some(notice) = auth_notice(data_dir) {
-                text = if text.is_empty() {
-                    notice
-                } else {
-                    format!("{notice}\n\n{text}")
-                };
+                text = prepend(notice, text);
             }
             if !hooks_updated.is_empty() {
-                let update_note = format!(
-                    "MenteDB refreshed its Claude Code hooks to match the installed version ({} file{}); new hooks activate on the next session.",
-                    hooks_updated.len(),
-                    if hooks_updated.len() == 1 { "" } else { "s" }
+                text = prepend(
+                    format!(
+                        "MenteDB refreshed its Claude Code hooks to match the installed version ({} file{}); they activate on the next session.",
+                        hooks_updated.len(),
+                        if hooks_updated.len() == 1 { "" } else { "s" }
+                    ),
+                    text,
                 );
-                text = if text.is_empty() {
-                    update_note
-                } else {
-                    format!("{update_note}\n\n{text}")
-                };
             }
             if !text.is_empty() {
-                println!("{text}");
+                options.client.inject("SessionStart", &text, borrowed);
             }
         }
         HookEvent::PostToolUse => {
@@ -505,18 +663,22 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             save_state(data_dir, &session_id, &state);
 
             let project = project_name(&payload);
+            let entry = json!({ "kind": "note", "content": note, "project": project });
+            if local {
+                // The queue is on disk; the daemon empties it. The tool call
+                // that just finished does not wait for either.
+                spool::push(data_dir, &entry);
+                return deliver(db_dir, data_dir, local).await;
+            }
             let store = async {
-                let backend = Backend::resolve(data_dir, force_local).await?;
+                let backend = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await?;
                 flush_spool(data_dir, &backend).await;
                 backend.store_note(&note, project.clone()).await
             }
             .await;
             if let Err(e) = store {
                 tracing::warn!(error = %e, "store_note failed, spooling for retry");
-                spool::push(
-                    data_dir,
-                    &json!({ "kind": "note", "content": note, "project": project }),
-                );
+                spool::push(data_dir, &entry);
             }
         }
         HookEvent::PreToolUse => {
@@ -554,7 +716,9 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
             // match no rule just cost the round trip and stay silent.
             let action = action_text(command);
             let fetch = async {
-                let backend = Backend::resolve(data_dir, force_local).await.ok()?;
+                let backend = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT)
+                    .await
+                    .ok()?;
                 Some(backend.action_rules(&action, ACTION_RULES_MAX).await)
             };
             let rules = tokio::time::timeout(
@@ -576,31 +740,41 @@ async fn run_inner(event: HookEvent, data_dir: &Path, force_local: bool) -> anyh
                 text.push_str("\n- ");
                 text.push_str(r);
             }
-            println!(
-                "{}",
-                json!({
-                    "hookSpecificOutput": {
-                        "hookEventName": "PreToolUse",
-                        "additionalContext": text,
-                    }
-                })
-            );
+            options.client.inject("PreToolUse", &text, borrowed);
         }
         HookEvent::PreCompact => {
             // The injection ledger mirrors what is in the model's context;
             // compaction destroys that context, so the mirror must reset or
             // it would block re-injection of memories the model just lost.
-            let mut state = load_state(data_dir, &session_id);
-            if !state.injected.is_empty() {
-                state.injected.clear();
-                save_state(data_dir, &session_id, &state);
-            }
+            forget_injected(data_dir, &session_id);
 
             // The long session is about to lose context; make sure everything
             // captured so far is durable.
-            let backend = Backend::resolve(data_dir, force_local).await?;
+            let backend = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await?;
             backend.flush().await?;
         }
+    }
+    Ok(())
+}
+
+fn forget_injected(dir: &Path, session_id: &str) {
+    let mut state = load_state(dir, session_id);
+    if !state.injected.is_empty() {
+        state.injected.clear();
+        save_state(dir, session_id, &state);
+    }
+}
+
+/// Get queued entries on their way. The cloud is sent to from here; the local
+/// daemon takes them from the queue itself, so nobody waits for it.
+async fn deliver(db_dir: &Path, dir: &Path, local: bool) -> anyhow::Result<()> {
+    #[cfg(feature = "local")]
+    if local {
+        return Backend::drain_local(db_dir).await;
+    }
+    if let Ok(backend) = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await {
+        flush_spool(dir, &backend).await;
+        record_auth_state(dir, None);
     }
     Ok(())
 }
@@ -641,9 +815,17 @@ pub(crate) const SPOOL_WARN_THRESHOLD: usize = 10;
 /// is not accepting writes and recent turns are not being remembered. Surface
 /// that in the session so a sync outage never stays silent for hours; the hook
 /// keeps retrying on its own and the notice clears once the backlog drains.
-fn spool_notice(data_dir: &Path) -> Option<String> {
+fn spool_notice(data_dir: &Path, local: bool) -> Option<String> {
     let queued = spool::depth(data_dir);
-    (queued >= SPOOL_WARN_THRESHOLD).then(|| {
+    if queued < SPOOL_WARN_THRESHOLD {
+        return None;
+    }
+    Some(if local {
+        format!(
+            "MenteDB warning: {queued} memories are queued and not stored yet, so recent turns \
+             cannot be recalled. Tell the user to run `mentedb-mcp doctor --local`."
+        )
+    } else {
         format!(
             "MenteDB sync warning: {queued} memories are queued locally and have not synced \
              to the cloud, so recent turns from this session may not be remembered yet. The \
@@ -1316,6 +1498,59 @@ mod tests {
             .collect();
         let text = format_context(&json!({ "memories": memories })).unwrap();
         assert!(text.len() < CONTEXT_CHAR_BUDGET + 1_200);
+    }
+
+    #[test]
+    fn the_reply_comes_from_the_payload_or_the_transcript() {
+        let sent = json!({ "last_assistant_message": "sent along", "transcript_path": "/none" });
+        assert_eq!(assistant_reply(&sent), "sent along");
+        let gemini = json!({ "prompt_response": "from gemini" });
+        assert_eq!(assistant_reply(&gemini), "from gemini");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let line = |kind: &str, content: serde_json::Value| {
+            json!({ "type": kind, "message": { "content": content } }).to_string()
+        };
+        let mut transcript = [
+            line("user", json!("first")),
+            line(
+                "assistant",
+                json!([{ "type": "text", "text": "old reply" }]),
+            ),
+            line("user", json!("second")),
+            line(
+                "assistant",
+                json!([{ "type": "text", "text": "the reply" }]),
+            ),
+            line("assistant", json!([{ "type": "tool_use", "name": "Bash" }])),
+        ]
+        .join("\n");
+        let payload = json!({ "transcript_path": path });
+        std::fs::write(&path, &transcript).unwrap();
+        assert_eq!(assistant_reply(&payload), "the reply");
+        // A turn without a reply does not borrow the one before.
+        transcript.push('\n');
+        transcript.push_str(&line("user", json!("third")));
+        std::fs::write(&path, &transcript).unwrap();
+        assert_eq!(assistant_reply(&payload), "");
+        assert_eq!(assistant_reply(&json!({})), "");
+    }
+
+    #[test]
+    fn of_two_identical_fires_exactly_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    if !is_duplicate_fire(dir.path(), &HookEvent::Stop, "{}") {
+                        ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(ran.into_inner(), 1);
     }
 
     #[test]

@@ -264,8 +264,11 @@ fn hook_full_turn_loop_with_autospawn() {
     assert!(out.trim().is_empty(), "stop hook must print nothing: {out}");
 
     // Session state advanced.
-    let state_raw =
-        std::fs::read_to_string(dir.path().join(format!("hook_sessions/{session}.json"))).unwrap();
+    let state_raw = std::fs::read_to_string(
+        dir.path()
+            .join(format!("local/hook_sessions/{session}.json")),
+    )
+    .unwrap();
     let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
     assert_eq!(state["turn_id"], 1);
     assert!(state["pending_prompt"].is_null());
@@ -604,6 +607,10 @@ fn session_start_self_updates_hook_registrations() {
     let foreign = r#"{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "other-tool hook stop" } ] } ] } }"#;
     std::fs::write(theirs.join("settings.json"), foreign).unwrap();
 
+    let _guard = DaemonGuard {
+        child: None,
+        data_dir: data_dir.path().to_path_buf(),
+    };
     let run = |label: &str| {
         let mut child = Command::new(BIN)
             .args([
@@ -614,6 +621,7 @@ fn session_start_self_updates_hook_registrations() {
                 "session-start",
             ])
             .env("HOME", home.path())
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("MENTEDB_HOOK_NO_SELF_UPDATE")
             .stdin(Stdio::piped())
@@ -639,6 +647,10 @@ fn session_start_self_updates_hook_registrations() {
         "missing hook must be added: {updated}"
     );
     assert!(
+        updated.contains("startup|resume|clear|compact"),
+        "a cleared session must get its context too: {updated}"
+    );
+    assert!(
         updated.contains("hook user-prompt"),
         "existing hooks must survive"
     );
@@ -651,7 +663,7 @@ fn session_start_self_updates_hook_registrations() {
         foreign,
         "profiles without mentedb hooks must never be touched"
     );
-    let marker = std::fs::read_to_string(data_dir.path().join("hooks_version")).unwrap();
+    let marker = std::fs::read_to_string(data_dir.path().join("local/hooks_version")).unwrap();
     assert_eq!(marker.trim(), env!("CARGO_PKG_VERSION"));
 
     // Second run: marker matches, nothing changes, no refresh notice.

@@ -29,7 +29,7 @@ const fs = require("fs");
 const args = process.argv.slice(2).join(" ");
 let input = "";
 if (!args.endsWith("prepare")) input = fs.readFileSync(0, "utf8");
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, input, facts: process.env.MENTEDB_CLAUDE_FACTS }) + "\\n");
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, input, facts: process.env.MENTEDB_CLAUDE_FACTS, handsOff: process.env.MENTEDB_HOOK_NO_SELF_UPDATE }) + "\\n");
 process.stdout.write("out:" + args);
 if (process.env.FAKE_EXIT) process.exit(+process.env.FAKE_EXIT);
 `);
@@ -81,6 +81,11 @@ test("later sessions never touch the network", posix, async () => {
   assert.equal((await run(["hook", "user-prompt"])).out, "out:--local hook user-prompt");
   assert.equal((await run(["serve"])).out, "out:--local --with-hooks");
   assert.deepEqual(hits, []);
+});
+test("the program is always told to leave settings.json alone", posix, async () => {
+  await run(["hook", "session-start"]); await run(["serve"]);
+  await until(() => calls().length === 3);
+  assert.deepEqual(calls().map((c) => c.handsOff), ["1", "1", "1"]);
 });
 test("other hooks step aside before the install and never download", async () => {
   for (const e of ["user-prompt", "pre-tool-use", "post-tool-use", "pre-compact", "stop"]) {

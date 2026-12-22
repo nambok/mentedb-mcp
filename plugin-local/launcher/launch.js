@@ -75,7 +75,7 @@ async function install(budgetMs) {
 }
 
 function prepareInBackground() {
-  spawn(binary, ["--local", "prepare"], { detached: true, stdio: "ignore", windowsHide: true })
+  spawn(binary, ["--local", "prepare"], { env, detached: true, stdio: "ignore", windowsHide: true })
     .on("error", () => {})
     .unref();
 }
@@ -83,6 +83,8 @@ function prepareInBackground() {
 // The plugin setting reaches hooks as CLAUDE_PLUGIN_OPTION_CLAUDE_FACTS.
 const env = {
   ...process.env,
+  // The hooks come with the plugin, so the program must leave settings.json alone.
+  MENTEDB_HOOK_NO_SELF_UPDATE: "1",
   MENTEDB_CLAUDE_FACTS: /^(false|0)$/i.test(process.env.CLAUDE_PLUGIN_OPTION_CLAUDE_FACTS || "") ? "0" : "1",
 };
 
@@ -109,7 +111,7 @@ async function hook(event) {
 async function serve() {
   await install(100_000);
   // The hooks already save each turn, so the tools must not offer to do it again.
-  const child = spawn(binary, ["--local", "--with-hooks"], { stdio: "inherit", windowsHide: true });
+  const child = spawn(binary, ["--local", "--with-hooks"], { env, stdio: "inherit", windowsHide: true });
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => child.kill(sig));
   return new Promise((resolve, reject) => {
     child.on("error", reject);

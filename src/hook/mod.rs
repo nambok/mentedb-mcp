@@ -1680,7 +1680,7 @@ mod tests {
         let now = json!({ "id": "new", "version": "1", "content": "Deploys go out on Monday" });
         let ctx = json!({
             "memories": [
-                { "id": "r", "version": "1", "content": "Rotate the signing key", "reason": "moment",
+                { "id": "r", "version": "1", "content": "Rotate the signing key", "reason": "moment", "project": "webshop",
                   "reminder": { "state": "waiting", "when": "the release is out", "due": null } },
                 { "id": "new", "version": "1", "content": "Deploys go out on Monday",
                   "memory_type": "semantic", "reason": "relevant" },
@@ -1693,7 +1693,7 @@ mod tests {
         let p = format_context(&ctx, &before);
         let text = p.text.unwrap();
         assert!(
-            text.contains("- [r] Rotate the signing key (when the release is out)\n"),
+            text.contains("- [r] Rotate the signing key (when the release is out) [webshop]\n"),
             "{text}"
         );
         assert!(!text.contains("[memory] Rotate"), "{text}");

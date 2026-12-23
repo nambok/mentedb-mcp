@@ -37,6 +37,10 @@ pub struct StoreMemoryRequest {
         description = "How it was meant: stated, planned (for later), suggested (proposed, the user has not agreed), quoted (someone else's view) or rejected (turned down). Leave out when not known"
     )]
     pub status: Option<String>,
+    #[schemars(
+        description = "When this was said or learned, if not now: 2026-01-31, or 2026-01-31T09:30:00+01:00"
+    )]
+    pub date: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

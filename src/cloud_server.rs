@@ -85,6 +85,26 @@ pub struct StoreMemoryRequest {
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remind: Option<Remind>,
+    #[schemars(
+        description = "For a procedural or anti_pattern memory: 3 to 5 messages someone might send at a moment when it matters without thinking of it, each different and in other words than the rule. It then comes up at such moments. Written for you within hours when left out"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub situations: Vec<String>,
+    #[schemars(
+        description = "Whose word it is: user (they said it or clearly agreed), assistant (only the assistant said it) or other (someone else's, passed on). Leave out when not known"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_by: Option<String>,
+    #[schemars(
+        description = "How it was meant: stated, planned (for later), suggested (proposed, the user has not agreed), quoted (someone else's view) or rejected (turned down). Leave out when not known"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[schemars(
+        description = "When this was said or learned, if not now: 2026-01-31, or 2026-01-31T09:30:00+01:00"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

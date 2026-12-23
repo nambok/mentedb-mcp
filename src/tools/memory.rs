@@ -37,6 +37,12 @@ impl MenteDbServer {
         };
         let mut node = MemoryNode::new(AgentId(agent_id), memory_type, req.content, embedding);
 
+        if let Some(date) = req.date.as_deref().filter(|d| !d.trim().is_empty()) {
+            match super::reminders::past_time(date) {
+                Ok(at) => node.created_at = at.min(node.created_at),
+                Err(e) => return error_result(&e),
+            }
+        }
         node.situations = super::facts::situations(&req.situations);
         if let Some(remind) = &req.remind {
             match super::reminders::intention(remind) {

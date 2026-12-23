@@ -818,6 +818,7 @@ fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
         json!({
             "content": "A standing desk was suggested", "memory_type": "semantic",
             "said_by": "assistant", "status": "suggested",
+            "date": "2026-02-02T10:00:00Z",
         }),
     );
     for (content, when) in [
@@ -878,7 +879,7 @@ fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
         (&desk["said_by"], &desk["status"]),
         (&json!("assistant"), &json!("suggested"))
     );
-    assert!(desk["date"].as_str().unwrap().ends_with('Z'), "{desk}");
+    assert_eq!(desk["date"], "2026-02-02T10:00:00Z");
     let key = sent("Rotate the key");
     assert_eq!(key["remind"]["when"], "2.4 is out");
     assert_eq!(key["remind"]["moments"], json!(["so, 2.4 is out at last"]));
@@ -894,4 +895,9 @@ fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
     let again = sync();
     assert_eq!(again.len(), 1, "{again:?}");
     assert_eq!(again[0].1["content"], "Refused");
+    let refused = p.call_tool(
+        "store_memory",
+        json!({ "content": "x y z", "memory_type": "semantic", "date": "last week" }),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
 }

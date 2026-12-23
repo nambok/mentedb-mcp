@@ -25,7 +25,7 @@ language model, so memory may be missing from your first prompt or two.
 
 | When | What happens |
 |---|---|
-| A session starts | Loads the rules you asked it to always follow |
+| A session starts | Loads who you are and what you said you prefer, and the rules you asked it to always follow |
 | You send a prompt | Finds related memories and gives them to Claude |
 | Claude runs a command | Adds any stored rule that applies. It never approves or blocks a command |
 | Claude edits a file or runs a command | Saves a short note of it |

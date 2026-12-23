@@ -121,7 +121,10 @@ pub const REMINDERS: &str = "## Reminders\nThe user asked to be reminded of thes
 
 pub fn reminder_line(m: &Value) -> String {
     let id = string(m, "id").unwrap_or_default();
-    format!("- [{id}] {}\n", reminder_text(m))
+    // The same moment can come in another project.
+    let project = m["project"].as_str().filter(|p| !p.is_empty());
+    let project = project.map(|p| format!(" [{p}]")).unwrap_or_default();
+    format!("- [{id}] {}{project}\n", reminder_text(m))
 }
 
 /// The line that tells of one change, and what is in front of the assistant

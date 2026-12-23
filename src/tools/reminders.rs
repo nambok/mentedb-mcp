@@ -39,6 +39,13 @@ fn micros(text: &str, hour: u32) -> Option<u64> {
     u64::try_from(at).ok()
 }
 
+/// When a memory was said or learned, as a caller wrote it.
+pub(crate) fn past_time(text: &str) -> Result<u64, String> {
+    micros(text, 0).ok_or_else(|| {
+        "date must be a time such as 2026-01-31 or 2026-01-31T09:30:00+01:00".to_string()
+    })
+}
+
 /// A time as this machine's clock shows it, with its offset.
 pub(crate) fn time_here(us: u64) -> String {
     i64::try_from(us)

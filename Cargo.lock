@@ -1930,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "mentedb-mcp"
-version = "0.5.50"
+version = "0.5.51"
 dependencies = [
  "anyhow",
  "axum",

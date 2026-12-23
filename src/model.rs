@@ -17,8 +17,8 @@ const REVISION: &str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41";
 const RETRY_PAUSES: [std::time::Duration; 4] = [
     std::time::Duration::from_secs(1),
     std::time::Duration::from_secs(3),
-    std::time::Duration::from_secs(8),
-    std::time::Duration::from_secs(20),
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(10),
 ];
 
 struct ModelFile {
@@ -138,10 +138,6 @@ pub async fn ensure(mut progress: impl FnMut(u64, u64)) -> anyhow::Result<()> {
     let total: u64 = FILES.iter().map(|f| f.size).sum();
     let mut done = 0u64;
     let cached = shared_cache().map(|c| snapshot(&c));
-    let http = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .read_timeout(std::time::Duration::from_secs(30))
-        .build()?;
     for f in &FILES {
         let dest = snap.join(f.name);
         let good = |p: &Path| sha256_file(p).is_ok_and(|h| h == f.sha256);
@@ -154,7 +150,7 @@ pub async fn ensure(mut progress: impl FnMut(u64, u64)) -> anyhow::Result<()> {
             .as_ref()
             .map(|c| c.join(f.name))
             .is_some_and(|src| std::fs::copy(&src, &part).is_ok() && good(&part));
-        if !from_cache && let Err(e) = fetch(&http, f, &part, |n| progress(done + n, total)).await {
+        if !from_cache && let Err(e) = fetch(f, &part, |n| progress(done + n, total)).await {
             std::fs::remove_file(&part).ok();
             return Err(e);
         }
@@ -169,21 +165,15 @@ pub async fn ensure(mut progress: impl FnMut(u64, u64)) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn fetch(
-    http: &reqwest::Client,
-    file: &ModelFile,
-    part: &Path,
-    progress: impl FnMut(u64),
-) -> anyhow::Result<()> {
+async fn fetch(file: &ModelFile, part: &Path, progress: impl FnMut(u64)) -> anyhow::Result<()> {
     let base = std::env::var("HF_ENDPOINT")
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "https://huggingface.co".to_string());
-    fetch_from(http, &base, file, part, progress).await
+    fetch_from(&base, file, part, progress).await
 }
 
 async fn fetch_from(
-    http: &reqwest::Client,
     base: &str,
     file: &ModelFile,
     part: &Path,
@@ -212,6 +202,11 @@ async fn fetch_from(
     // and the rest is asked for again.
     loop {
         let before = done;
+        // A new connection each time: the old one may be what is stuck.
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(15))
+            .build()?;
         let mut req = http.get(&url);
         if done > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={done}-"));
@@ -245,7 +240,10 @@ async fn fetch_from(
         // Refused or unknown at the first try is a setting to fix, not a stall.
         let stalled = net.is_some_and(|e| e.is_timeout()) || (net.is_some() && done > before);
         match pauses.next() {
-            Some(pause) if stalled => tokio::time::sleep(*pause).await,
+            Some(pause) if stalled => {
+                eprintln!("  The download stalled, trying again");
+                tokio::time::sleep(*pause).await;
+            }
             _ => return Err(failed(root_cause(e.as_ref()))),
         }
     }
@@ -322,10 +320,7 @@ mod tests {
             let (base, server) = serve(honours_range).await;
             let dir = tempfile::tempdir().unwrap();
             let part = dir.path().join("f.part");
-            let http = reqwest::Client::builder().no_proxy().build().unwrap();
-            fetch_from(&http, &base, &file, &part, |_| ())
-                .await
-                .unwrap();
+            fetch_from(&base, &file, &part, |_| ()).await.unwrap();
             assert_eq!(std::fs::read(&part).unwrap(), BODY);
             let asked = server.await.unwrap();
             assert!(!asked[0].contains("range:"));

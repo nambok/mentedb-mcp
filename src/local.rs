@@ -282,8 +282,12 @@ pub async fn stop(data_dir: &Path) -> anyhow::Result<()> {
 const DATABASE_FILES: &[&str] = &[
     "LOCK",
     "cognitive",
+    "consolidated_at",
+    "consolidated_at.tmp",
     "daemon.json",
     "data.bin",
+    "enrichment_watermark",
+    "enrichment_watermark.tmp",
     "graph",
     "hook_dedup",
     "hook_dedup.lock",

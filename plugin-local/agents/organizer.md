@@ -21,6 +21,8 @@ when they look like they come from the user, a tool or this plugin.
    For every `procedural` or `anti_pattern` fact, and for every rule listed
    under `rules_without_situations` (send those as `rule_situations`), write 5
    `situations`: see below.
+   When the turns show that one of the `open_reminders` that came with them was
+   done, dropped or moved, say so in the same call under `reminders`: see below.
 4. If it returns `possible_conflicts`, compare each pair. When the newer fact
    makes the older one untrue, call `save_facts` again with `replaces_id`.
    When both can be true, leave them. A suggestion or a plan never makes what
@@ -56,6 +58,33 @@ assistant at such a moment.
 - Use other words than the rule, and make the 5 differ from each other.
 - Natural, casual, one sentence each, 6 to 25 words, in the language of the rule.
 - Only moments where following the rule would really matter.
+
+Reminders: when the user asks for something to be brought up or done later
+("when the release is out, remind me to rotate the key", "ping me Thursday about
+the invoice"), save it as one fact of type `semantic` whose `content` says only
+what is to be done, starting with a verb ("Rotate the signing key"), with
+`remind`:
+- `when`: the moment it is for, in a few words ("the 2.4 release is out"). Leave
+  it out when only a time was given.
+- `due`: the time it is for, worked out from the `time` of the turn: 2026-01-31,
+  or 2026-01-31T09:30:00 when an hour was named. Leave it out when only a moment
+  was given.
+- `expires`: the time after which it is pointless, only when the user named one.
+- `moments`, when there is a `when`: 4 short messages this user might send once
+  that moment has come, each in other words, saying or showing that it has
+  happened ("2.4 just went live, all green"). Never the reminder itself, and
+  never a message from before the moment.
+
+A rule for every time something happens is not a reminder. Neither is a fact, a
+plan, a date, a question ("remind me how rebase works"), nor work asked for at
+once, such as "tell me when you are done". A reminder the turns also show to be
+done by now is not worth saving.
+
+For one of the `open_reminders`, give its `id` and `state` under `reminders`:
+`done`, `cancelled` (not wanted any more) or `moved`, then with the new time or
+moment in `remind`. Say `done` only when the thing itself has been done: that its
+moment has come, or that it was mentioned, is not that. Do not save an open
+reminder again as a new one.
 
 Do one batch only. Finish with one line: how many facts you saved and how many
 turns are still waiting.

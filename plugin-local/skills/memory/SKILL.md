@@ -16,6 +16,11 @@ Use the tools only when the user asks for memory work:
   say you have nothing stored. Do not guess.
 - "That changed": call `store_memory` with `memory_type: "correction"` and
   state the new fact in full.
+- "Remind me to X when Y" or "on Friday": call `store_memory` with what is to be
+  done as the content and `remind` saying when. It then comes up by itself.
+- When something under "Reminders" has been done, or the user does not want it
+  any more or wants it later, call `update_reminder`. Having brought it up is not
+  having done it. "What did I want to do?": call `list_reminders`.
 - "Forget that": find it with `search_memories`, confirm which memory you mean
   if more than one matches, then call `forget_memory` with its ID.
 

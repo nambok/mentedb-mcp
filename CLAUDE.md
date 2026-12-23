@@ -39,13 +39,15 @@ cargo build --profile e2e && node scripts/test-local.mjs target/e2e/mentedb-mcp 
 - `src/tools/process_turn_helpers.rs`: Memory-focused helpers for the turn
 - `src/tools/enrichment.rs`: Runs the engine's enrichment pipeline in the background
 - `src/tools/facts.rs`: Lets the assistant turn stored turns into facts
+- `src/tools/reminders.rs`: Reminders: saved with `remind`, listed, marked done, cancelled or moved
+- `src/remind.rs`: What a reminder is for, as an assistant gives it, and the user's clock (local and cloud)
 - `src/tools/hook_support.rs`: Engine calls used by the local daemon for hooks
 - `src/tools/process_turn_analysis.rs`: Analysis helpers (sentiment, phantoms, trajectory, maintenance)
 - `src/tools/context.rs`: Context assembly and stats
 - `src/tools/handler.rs`: ServerHandler impl (get_info, resources)
 - `src/cloud_server.rs`: Cloud-mode MCP server (proxies to API via proxy_tool helper)
 - `src/cloud_client.rs`: CloudClient HTTP wrapper, proxies tool calls to MenteDB Cloud API
-- `src/hook/`: Claude Code lifecycle hooks (events, backends, retry spool)
+- `src/hook/`: Claude Code lifecycle hooks (events, backends, retry spool, what the assistant has in view)
 - `src/daemon.rs`: Local daemon, the one process that opens the embedded database, for hooks and tools
 - `src/config.rs`: Server configuration struct
 

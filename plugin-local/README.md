@@ -33,6 +33,19 @@ language model, so memory may be missing from your first prompt or two.
 
 You can also ask Claude to remember, look up, correct or forget something.
 
+What Claude was shown stays in its context, so it is not sent again until the
+context is compacted. When a memory it was shown is changed, replaced or
+deleted, your next prompt tells Claude what holds now.
+
+## Reminders
+
+Say "when the release is out, remind me to rotate the key" or "remind me on
+Friday to send the invoice". It comes up when you mention that the moment has
+come, or with your first prompt after that time, and again in later sessions
+until it is done. Tell Claude when it is done, not wanted any more or for
+another time, or ask what is still open. MenteDB does not send notifications:
+a reminder needs a prompt from you to come up.
+
 ## Organizing memories
 
 Turns are saved word for word. When enough of them are waiting, Claude turns

@@ -198,7 +198,7 @@ The `alwaysAllow` list lets memory tools run without approval prompts.
 
 ## Tools
 
-By default the server exposes only the essential tools: 5 in cloud mode (after login), 4 in local mode, where `store_memories` is not available.
+By default the server exposes only the essential tools: 7 in cloud mode (after login), 8 in local mode, where `store_memories` is not available.
 
 | Tool | Description |
 |------|-------------|
@@ -207,10 +207,34 @@ By default the server exposes only the essential tools: 5 in cloud mode (after l
 | `store_memories` | Cloud mode only. Store several memories in one batch transaction (one lock and flush, near duplicate rejection). Accepts optional `agent_id` for scoped ownership. |
 | `search_memories` | Search by meaning and keyword, or get full content by memory UUID. Accepts `limit` (default 10, max 50) and `memory_type` filter. |
 | `forget_memory` | Delete a memory by ID. Accepts optional `reason` for audit logging. |
+| `list_reminders` | What the user asked to be reminded of and is not done yet. With `closed`, also what is done, cancelled or expired. |
+| `update_reminder` | Mark a reminder `done`, `cancelled`, `moved` (with the new time or moment) or `waiting` again. |
+| `get_unprocessed_turns`, `save_facts` | Local mode only. Hand out stored turns and save the facts and reminders found in them. |
 
-The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes 16 tools: the five above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, `store_memory_multimodal`, `erase_memory`, and `erase_session`.
+The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes 18 tools: the seven above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, `store_memory_multimodal`, `erase_memory`, and `erase_session`.
 
 `forget_memory` removes a memory from recall. `erase_memory` and `erase_session` remove it for good, along with everything derived from it, and return a receipt.
+
+### Reminders
+
+"When the release is out, remind me to rotate the key" is saved as a reminder: what is to be done, and the moment or the time it is for. It comes up when a message shows that the moment has come, or from its time on, and it is marked shown, not done. In a new session it comes up again, until it is marked done or cancelled, or until it expires (30 days after its time, unless told otherwise). MenteDB Cloud recognises reminders in every turn, and the local plugin when it organizes stored turns. In either mode `store_memory` takes them at once, with `remind`:
+
+```json
+{
+  "content": "Rotate the signing key",
+  "memory_type": "semantic",
+  "remind": {
+    "when": "the 2.4 release is out",
+    "moments": ["2.4 just went live, all green", "release is done, what is next?"]
+  }
+}
+```
+
+`due` takes a time instead of a moment, or besides it. Without an offset it is read on the clock of the user's computer; for this the time and its offset are sent to the cloud with each turn.
+
+### What a session has in view
+
+With hooks, a memory that was shown is not sent again until the context it is in is compacted or cleared. If it is edited, replaced or deleted in the meantime, the next prompt says what was told and what holds now, under "Corrections". A subagent has a context of its own. Without hooks, `process_turn` returns what is relevant each time.
 
 ### Multi agent isolation
 
@@ -300,7 +324,7 @@ Even if `process_turn` fails or errors on a turn, always call it again on the ne
 
 ### Local mode: full tools (`--full-tools`)
 
-In local mode (`--local`), you can expose all 32 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `gdpr_forget`, `compress_memory` and `forget_all`.
+In local mode (`--local`), you can expose all 34 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `gdpr_forget`, `compress_memory` and `forget_all`.
 
 ## Configuration
 
@@ -316,7 +340,7 @@ Options:
   --llm-provider <PROVIDER>   LLM provider for local extraction: openai, anthropic, ollama, mock [default: mock]
   --llm-api-key <KEY>         API key for the LLM provider (overrides env var)
   --llm-model <MODEL>         Model name override for the LLM provider
-  --full-tools                Expose all 32 tools (local mode only, default: 4 essential tools)
+  --full-tools                Expose all 34 tools (local mode only, default: 8 essential tools)
   -h, --help                  Print help
 ```
 
@@ -338,7 +362,7 @@ The server writes logs to both stderr and a rolling file at `~/.mentedb/mentedb-
 
 **Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. There is no local database. Credentials, logs, and turns that could not be sent yet are kept under `~/.mentedb/`.
 
-**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 32 tools including knowledge graph, consolidation, and cognitive systems.
+**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 34 tools including knowledge graph, consolidation, and cognitive systems.
 
 ## Issues
 

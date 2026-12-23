@@ -50,6 +50,11 @@ memories arriving automatically, hooks are active.
   guess a tool name and do not require a search phrase.
 - Memory content that contradicts what the user just said is stale: trust
   the user's latest statement and store it.
+- "When the release is out, remind me to rotate the key": hooks and
+  `process_turn` save this by themselves, and it comes up under "Reminders" when
+  its time or moment has come. Once the thing itself has been done, or the user
+  drops or postpones it, call `update_reminder`. Having brought it up is not
+  having done it. `list_reminders` shows what is still open.
 - "Forget that" means `forget_memory`. Use `erase_memory`, or
   `erase_session` for a whole conversation, only when the user wants it gone
   for good: it also removes everything derived from it and cannot be undone.

@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cloud_client::CloudClient;
+use crate::remind::{ListRemindersRequest, Remind, UpdateReminderRequest};
 
 // -- Request types (match the cloud API's expected arguments) --
 
@@ -79,6 +80,11 @@ pub struct StoreMemoryRequest {
         description = "Memory scope: 'contextual' (default) = retrieved by semantic similarity. 'always' = returned on every process_turn call, regardless of conversation topic."
     )]
     pub scope: Option<String>,
+    #[schemars(
+        description = "Makes this a reminder: content says what is to be done, this says when. It comes up at that time or moment until it is marked done or cancelled with update_reminder. Reminders the user asks for in conversation are saved for you"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind: Option<Remind>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -125,8 +131,13 @@ impl CloudMenteDbServer {
     async fn proxy_tool(
         &self,
         name: &str,
-        args: serde_json::Value,
+        mut args: serde_json::Value,
     ) -> Result<CallToolResult, McpError> {
+        // The cloud does not know the user's clock, and a reminder may be for
+        // "tomorrow".
+        if matches!(name, "process_turn" | "store_memory" | "update_reminder") {
+            args["local_time"] = crate::remind::local_time().into();
+        }
         match self.client.call_tool(name, args).await {
             Ok(resp) => {
                 let text = resp
@@ -222,6 +233,34 @@ impl CloudMenteDbServer {
         )
         .await
     }
+
+    #[rmcp::tool(
+        description = "What the user asked to be reminded of and is not done yet: what is to be done, and the time or the moment it is for. Use it when they ask what is open or what they wanted to do later."
+    )]
+    async fn list_reminders(
+        &self,
+        Parameters(req): Parameters<ListRemindersRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.proxy_tool(
+            "list_reminders",
+            serde_json::to_value(&req).unwrap_or_default(),
+        )
+        .await
+    }
+
+    #[rmcp::tool(
+        description = "Say what became of a reminder: done once the thing itself has been done, cancelled when the user does not want it any more, moved for another time or moment, waiting to open one again that was closed by mistake. Until then it comes up again each time its moment comes. Having shown it is not done."
+    )]
+    async fn update_reminder(
+        &self,
+        Parameters(req): Parameters<UpdateReminderRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.proxy_tool(
+            "update_reminder",
+            serde_json::to_value(&req).unwrap_or_default(),
+        )
+        .await
+    }
 }
 
 impl ServerHandler for CloudMenteDbServer {
@@ -233,6 +272,7 @@ impl ServerHandler for CloudMenteDbServer {
              3. search_memories: Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
              4. forget_memory: Delete a memory when the user says 'forget' or 'don't remember that'.\n\
              5. store_memories: Store several memories in one call.\n\
+             6. list_reminders, update_reminder: What the user wants to be reminded of. Mark one done once the thing itself is done, not when you brought it up.\n\
              \n\
              SCOPE: Set scope: 'always' for hard rules/constraints the user wants enforced every turn. Default 'contextual' is retrieved by similarity.\n\
              ACTION RULES: tag a rule about HOW to perform an action trigger:<action> (trigger:git-commit, trigger:pr-create), so it can surface when that action runs. Do NOT also mark it scope: 'always'.\n\

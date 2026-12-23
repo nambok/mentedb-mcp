@@ -488,6 +488,177 @@ fn rules_are_handed_out_until_they_have_situations() {
 }
 
 #[test]
+fn a_reminder_is_saved_from_a_turn_and_closed_by_a_later_one() {
+    let mut p = McpProcess::spawn("reminders");
+    p.initialize();
+    let said = |p: &mut McpProcess, n: u64, text: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({ "user_message": text, "assistant_response": "Will do.", "turn_id": n }),
+        );
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        assert_eq!(got["remaining"], 0, "{got}");
+        got
+    };
+    let all = |got: &Value| -> Vec<Value> {
+        let turns = got["turns"].as_array().unwrap();
+        turns.iter().map(|t| t["id"].clone()).collect()
+    };
+    let got = said(
+        &mut p,
+        1,
+        "When the 2.4 release is out, remind me to rotate the key.",
+    );
+    let turn = got["turns"][0]["id"].clone();
+    // With the offset of this machine, so that "tomorrow" can be worked out.
+    let time = got["turns"][0]["time"].as_str().unwrap();
+    assert!(time.ends_with('Z') || time[19..].contains(':'), "{time}");
+    let batch = json!({
+        "facts": [{
+            "content": "Rotate the signing key", "memory_type": "semantic", "said_by": "user",
+            "source_turn_ids": [turn],
+            "remind": { "when": "the 2.4 release is out", "moments": ["2.4 just went live"] }
+        }],
+        "processed_turn_ids": all(&got)
+    });
+    let saved = answer(&p.call_tool("save_facts", batch.clone()));
+    let id = saved["facts"][0]["id"].clone();
+    // Sent twice it is one.
+    let again = answer(&p.call_tool("save_facts", batch));
+    assert_eq!(again["facts"][0]["id"], id);
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    assert_eq!(list["reminders"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["reminders"][0]["reminder"]["state"], "waiting");
+
+    let got = said(&mut p, 2, "The key is rotated now, all good with that one.");
+    assert_eq!(got["open_reminders"][0]["id"], id);
+    let refused = p.call_tool(
+        "save_facts",
+        json!({ "reminders": [{ "id": id, "state": "shown" }] }),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    p.call_tool(
+        "save_facts",
+        json!({ "reminders": [{ "id": id, "state": "done" }], "processed_turn_ids": all(&got) }),
+    );
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    assert_eq!(list["reminders"], json!([]));
+    let closed = answer(&p.call_tool("list_reminders", json!({ "closed": true })));
+    assert_eq!(closed["reminders"][0]["reminder"]["state"], "done");
+}
+
+/// Run a hook against the database of `mcp` and return what it printed.
+fn hook(mcp: &McpProcess, event: &str, mut payload: Value) -> String {
+    payload["session_id"] = json!("s1");
+    let mut child = Command::new(binary_path())
+        .args(["--local", "--data-dir"])
+        .arg(&mcp.data_dir)
+        .args(["hook", event])
+        .env("HOME", &mcp.data_dir)
+        .env("USERPROFILE", &mcp.data_dir)
+        .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
+        .env("MENTEDB_HOOK_RECALL_BUDGET_MS", "20000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    serde_json::to_writer(stdin, &payload).unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn what_is_in_view_is_corrected_and_not_sent_again() {
+    let mut p = McpProcess::spawn("in-view");
+    p.initialize();
+    let mut store = |args: Value| answer(&p.call_tool("store_memory", args))["id"].clone();
+    let rule = store(json!({
+        "content": "Deploys go out on Friday", "memory_type": "semantic", "scope": "always"
+    }));
+    let todo = store(json!({
+        "content": "Renew the domain", "memory_type": "semantic",
+        "remind": { "due": "2020-01-31", "expires": "2090-01-01" }
+    }));
+
+    let out = hook(&p, "session-start", json!({ "source": "startup" }));
+    assert!(out.contains("Deploys go out on Friday"), "{out}");
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "when do deploys go out" }),
+    );
+    assert!(!out.contains("Friday"), "told twice: {out}");
+    assert!(out.contains("## Reminders"), "{out}");
+    assert!(
+        out.contains("Renew the domain (due 2020-01-31 09:00)"),
+        "{out}"
+    );
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "and who does the deploys" }),
+    );
+    assert!(!out.contains("Renew the domain"), "told twice: {out}");
+    hook(&p, "stop", json!({ "last_assistant_message": "You do." }));
+
+    p.call_tool("forget_memory", json!({ "id": rule }));
+    p.call_tool("update_reminder", json!({ "id": todo, "state": "done" }));
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "so what is next for the site" }),
+    );
+    assert!(out.contains("## Corrections"), "{out}");
+    assert!(
+        out.contains("Deploys go out on Friday\\\" That no longer holds."),
+        "{out}"
+    );
+    assert!(out.contains("Renew the domain\\\" is done."), "{out}");
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "fine, then the footer first" }),
+    );
+    assert!(!out.contains("## Corrections"), "told twice: {out}");
+}
+
+#[test]
+fn a_reminder_can_be_stored_moved_and_cancelled_by_hand() {
+    let mut p = McpProcess::spawn("reminder-tools");
+    p.initialize();
+    let bad = p.call_tool(
+        "store_memory",
+        json!({ "content": "Renew the domain", "memory_type": "semantic", "remind": {} }),
+    );
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+    let id = answer(&p.call_tool(
+        "store_memory",
+        json!({
+            "content": "Renew the domain", "memory_type": "semantic",
+            "remind": { "due": "2031-01-31" }
+        }),
+    ))["id"]
+        .clone();
+    let moved = answer(&p.call_tool(
+        "update_reminder",
+        json!({ "id": id, "state": "moved", "remind": { "due": "2031-02-28" } }),
+    ));
+    assert_eq!(moved["reminder"]["reminder"]["state"], "moved");
+    let due = moved["reminder"]["reminder"]["due"].as_str().unwrap();
+    assert!(due.starts_with("2031-02-28T09:00:00"), "{due}");
+    p.call_tool("update_reminder", json!({ "id": id, "state": "cancelled" }));
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    assert_eq!(list["reminders"], json!([]));
+    let none = p.call_tool(
+        "update_reminder",
+        json!({ "id": "00000000-0000-0000-0000-000000000001", "state": "done" }),
+    );
+    assert_eq!(none["result"]["isError"], true, "{none}");
+}
+
+#[test]
 fn a_suggestion_replaces_nothing_and_says_whose_word_it_is() {
     let mut mcp = McpProcess::spawn("fact-origin");
     mcp.initialize();
@@ -499,7 +670,9 @@ fn a_suggestion_replaces_nothing_and_says_whose_word_it_is() {
     mcp.call_tool("process_turn", turn);
     let turns = answer(&mcp.call_tool("get_unprocessed_turns", json!({})))["turns"].clone();
     let source = turns[0]["id"].as_str().expect("a stored turn").to_string();
-    let day = turns[0]["time"].as_str().unwrap()[..10].to_string();
+    let said = turns[0]["time"].as_str().unwrap();
+    let said = chrono::DateTime::parse_from_rfc3339(said).unwrap();
+    let day = said.to_utc().format("%Y-%m-%d").to_string();
     let save = |mcp: &mut McpProcess, text: &str, by: &str, status: &str, old: Option<&str>| {
         let fact = json!({
             "content": text, "memory_type": "semantic", "source_turn_ids": [source],

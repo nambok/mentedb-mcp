@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_memory, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Store an important fact, preference, decision, or correction. Use types: semantic (facts), procedural (how-to), correction (fixes), anti_pattern (mistakes to avoid). Add tags for retrieval. For rules about HOW to perform an action (commit style, PR format), add a trigger:<action> tag (trigger:git-commit, trigger:pr-create) so the rule surfaces right before that action runs."
+        description = "Store an important fact, preference, decision, or correction. Use types: semantic (facts), procedural (how-to), correction (fixes), anti_pattern (mistakes to avoid). Add tags for retrieval. For rules about HOW to perform an action (commit style, PR format), add a trigger:<action> tag (trigger:git-commit, trigger:pr-create) so the rule surfaces right before that action runs. When the user asks to be reminded of something, say when in remind."
     )]
     async fn store_memory(
         &self,
@@ -38,6 +38,15 @@ impl MenteDbServer {
         let mut node = MemoryNode::new(AgentId(agent_id), memory_type, req.content, embedding);
 
         node.situations = super::facts::situations(&req.situations);
+        if let Some(remind) = &req.remind {
+            match super::reminders::intention(remind) {
+                Ok((intention, moments)) => {
+                    node.intention = Some(intention);
+                    node.situations = moments;
+                }
+                Err(e) => return error_result(&e),
+            }
+        }
         node.provenance = Some(Provenance::new(SourceKind::Mcp, node.agent_id).with_origin(
             req.said_by.as_deref().and_then(Speaker::parse),
             req.status.as_deref().and_then(Status::parse),

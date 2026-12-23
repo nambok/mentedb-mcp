@@ -16,6 +16,7 @@
 pub(crate) mod backend;
 mod redact;
 pub(crate) mod spool;
+mod view;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use serde_json::json;
 
 use backend::Backend;
 use redact::redact;
+use view::Shown;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum HookEvent {
@@ -129,10 +131,10 @@ struct SessionState {
     /// follow-up prompts still retrieve on-topic memories.
     #[serde(default)]
     last_user_message: Option<String>,
-    /// Memory IDs already injected this session: working memory for the
-    /// injector, so the same fact is never re-told turn after turn.
+    /// The memories the assistant has in front of it, so none is told twice
+    /// and one that changes is corrected.
     #[serde(default)]
-    injected: Vec<String>,
+    injected: Vec<Shown>,
     /// Memory IDs injected on the most recent prompt, awaiting outcome
     /// reporting when the turn's reply arrives at Stop.
     #[serde(default)]
@@ -181,13 +183,28 @@ fn load_state(data_dir: &Path, session_id: &str) -> SessionState {
         .unwrap_or_default()
 }
 
-fn save_state(data_dir: &Path, session_id: &str, state: &SessionState) {
-    let path = state_path(data_dir, session_id);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok();
+/// Change a session's state. Hooks of one session run side by side when the
+/// assistant calls several tools at once, so each reads and writes it alone.
+fn update_state<T>(
+    data_dir: &Path,
+    session_id: &str,
+    change: impl FnOnce(&mut SessionState) -> T,
+) -> T {
+    let _alone = crate::state::lock_file(&data_dir.join("hook_sessions.lock")).ok();
+    let mut state = load_state(data_dir, session_id);
+    let out = change(&mut state);
+    if let Ok(raw) = serde_json::to_string(&state) {
+        crate::state::write_atomic(&state_path(data_dir, session_id), &raw).ok();
     }
-    if let Ok(raw) = serde_json::to_string(state) {
-        std::fs::write(path, raw).ok();
+    out
+}
+
+/// Whose context a hook prints into. A subagent has one of its own: what it
+/// was shown, the session that started it was not.
+fn context_id(payload: &serde_json::Value, session_id: &str) -> String {
+    match payload.get("agent_id").and_then(|v| v.as_str()) {
+        Some(agent) if !agent.is_empty() => format!("{agent}-{session_id}"),
+        _ => session_id.to_string(),
     }
 }
 
@@ -389,13 +406,14 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             let prompt = redact(&prompt);
 
             // Stash the prompt so the Stop hook can store the complete turn.
-            let mut state = load_state(data_dir, &session_id);
-            state.pending_prompt = Some(prompt.chars().take(8_000).collect());
-            save_state(data_dir, &session_id, &state);
+            let (last_user_message, in_view) = update_state(data_dir, &session_id, |state| {
+                state.pending_prompt = Some(prompt.chars().take(8_000).collect());
+                (state.last_user_message.clone(), state.injected.clone())
+            });
 
             // Short follow-ups ("do it", "and tests?") retrieve nothing on
             // their own; blend in the previous turn for topical grounding.
-            let query = match state.last_user_message.as_deref() {
+            let query = match last_user_message.as_deref() {
                 Some(last) if prompt.chars().count() < 200 => {
                     let last: String = last.chars().take(600).collect();
                     format!("{prompt}\n\n[previous turn] {last}")
@@ -415,28 +433,18 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 // recall shaped by the local heuristic filter, for backends
                 // that predate the injection API.
                 let native = backend
-                    .injection_context(&query, &session_id, &state.injected)
+                    .injection_context(&query, &prompt, &session_id, &in_view)
                     .await;
                 anyhow::Ok(match native {
                     Some(ctx) => {
                         record_auth_state(data_dir, None);
-                        let ids: Vec<String> = ctx["memories"]
-                            .as_array()
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (Some(ctx), ids)
+                        ctx
                     }
                     None => match backend.context(&query).await {
                         Ok(c) => {
                             record_auth_state(data_dir, None);
-                            let (filtered, ids) =
-                                filter_for_injection(&c, &state.injected, now_micros());
-                            (Some(filtered), ids)
+                            let ids: Vec<String> = in_view.iter().map(|s| s.id.clone()).collect();
+                            filter_for_injection(&c, &ids, now_micros()).0
                         }
                         Err(e) => {
                             record_auth_state(data_dir, Some(&e));
@@ -445,13 +453,12 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     },
                 })
             };
-            let (ctx, injected_ids) = match tokio::time::timeout(user_prompt_budget(), recall).await
-            {
-                Ok(Ok(found)) => found,
+            let ctx = match tokio::time::timeout(user_prompt_budget(), recall).await {
+                Ok(Ok(found)) => Some(found),
                 Ok(Err(e)) => {
                     tracing::warn!(error = %e, "context recall failed");
                     missed = Some(e.to_string());
-                    (None, Vec::new())
+                    None
                 }
                 Err(_) => {
                     let budget_ms = user_prompt_budget().as_millis() as u64;
@@ -460,25 +467,23 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                         "context recall over budget, prompt sent without recalled context"
                     );
                     missed = Some(format!("it took longer than {budget_ms} ms"));
-                    (None, Vec::new())
+                    None
                 }
             };
             record_recall(data_dir, local, missed);
 
             let mut text = String::new();
             if let Some(ctx) = &ctx {
-                if !injected_ids.is_empty() {
-                    let mut state = load_state(data_dir, &session_id);
-                    state.injected.extend(injected_ids.clone());
-                    // Bounded ledger: ancient sessions can re-surface things.
-                    let excess = state.injected.len().saturating_sub(300);
-                    if excess > 0 {
-                        state.injected.drain(..excess);
-                    }
-                    state.last_injected = injected_ids;
-                    save_state(data_dir, &session_id, &state);
+                let printed = format_context(ctx, &in_view);
+                // Only what is printed is in front of the assistant. What did
+                // not fit can still come up later.
+                if !printed.in_view.is_empty() {
+                    update_state(data_dir, &session_id, |state| {
+                        view::note(&mut state.injected, printed.in_view);
+                        state.last_injected = printed.recalled;
+                    });
                 }
-                text = format_context(ctx).unwrap_or_default();
+                text = printed.text.unwrap_or_default();
             }
             if let Some(notice) = auth_notice(data_dir) {
                 text = prepend(notice, text);
@@ -504,23 +509,24 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 .take(2_000)
                 .collect();
 
-            let mut state = load_state(data_dir, &session_id);
-            let Some(user_message) = state.pending_prompt.take() else {
+            let ended = update_state(data_dir, &session_id, |state| {
+                let user_message = state.pending_prompt.take()?;
+                // turn_id starts at 1: the engine treats turn 0 as "no turn"
+                // and skips periodic maintenance for it.
+                state.turn_id += 1;
+                // Short acknowledgements are not worth a turn memory, and they
+                // also stay out of last_user_message: blending "ok" into the
+                // next recall query would ground it in nothing.
+                let store_turn = worth_storing_turn(&user_message);
+                if store_turn {
+                    state.last_user_message = Some(user_message.chars().take(600).collect());
+                }
+                let outcome_ids = std::mem::take(&mut state.last_injected);
+                Some((user_message, state.turn_id, store_turn, outcome_ids))
+            });
+            let Some((user_message, turn_id, store_turn, outcome_ids)) = ended else {
                 return Ok(());
             };
-            // turn_id starts at 1: the engine treats turn 0 as "no turn" and
-            // skips periodic maintenance for it.
-            state.turn_id += 1;
-            let turn_id = state.turn_id;
-            // Short acknowledgements are not worth a turn memory, and they
-            // also stay out of last_user_message: blending "ok" into the next
-            // recall query would ground it in nothing.
-            let store_turn = worth_storing_turn(&user_message);
-            if store_turn {
-                state.last_user_message = Some(user_message.chars().take(600).collect());
-            }
-            let outcome_ids = std::mem::take(&mut state.last_injected);
-            save_state(data_dir, &session_id, &state);
 
             let project = project_name(&payload);
 
@@ -541,6 +547,9 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                         "turn_id": turn_id,
                         "project": project,
                         "session_id": session_id,
+                        // A queued turn can be sent much later, and a reminder
+                        // in it may be for "tomorrow".
+                        "local_time": crate::remind::local_time(),
                     }),
                 );
             }
@@ -612,6 +621,12 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 .as_ref()
                 .and_then(format_session_context)
                 .unwrap_or_default();
+            let printed = ctx.as_ref().map(session_in_view).unwrap_or_default();
+            if !printed.is_empty() {
+                update_state(data_dir, &session_id, |state| {
+                    view::note(&mut state.injected, printed);
+                });
+            }
             let waiting = ctx
                 .as_ref()
                 .and_then(|c| c["waiting_turns"].as_u64())
@@ -656,11 +671,12 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
 
             // Iterating on a handful of files fires this hook repeatedly with
             // the same few notes; one memory each carries all the information.
-            let mut state = load_state(data_dir, &session_id);
-            if note_seen_recently(&mut state.recent_note_hashes, &note) {
+            let repeated = update_state(data_dir, &session_id, |state| {
+                note_seen_recently(&mut state.recent_note_hashes, &note)
+            });
+            if repeated {
                 return Ok(());
             }
-            save_state(data_dir, &session_id, &state);
 
             let project = project_name(&payload);
             let entry = json!({ "kind": "note", "content": note, "project": project });
@@ -715,13 +731,23 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // failure prints nothing (fail open), so `ls` and friends that
             // match no rule just cost the round trip and stay silent.
             let action = action_text(command);
+            let context = context_id(&payload, &session_id);
+            let in_view: Vec<String> = load_state(data_dir, &context)
+                .injected
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
             let fetch = async {
                 let backend = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT)
                     .await
                     .ok()?;
-                Some(backend.action_rules(&action, ACTION_RULES_MAX).await)
+                Some(
+                    backend
+                        .action_rules(&action, ACTION_RULES_MAX, &in_view)
+                        .await,
+                )
             };
-            let rules = tokio::time::timeout(
+            let mut rules = tokio::time::timeout(
                 std::time::Duration::from_millis(ACTION_RULES_BUDGET_MS),
                 fetch,
             )
@@ -729,6 +755,11 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             .ok()
             .flatten()
             .unwrap_or_default();
+            // An older backend does not leave them out itself.
+            rules.retain(|r| {
+                view::string(r, "id").is_none_or(|id| !in_view.contains(&id))
+                    && view::string(r, "content").is_some()
+            });
             if rules.is_empty() {
                 return Ok(());
             }
@@ -737,16 +768,26 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 "MenteDB rules that bear on what you are about to do (newest first; when two rules conflict, follow the newest):",
             );
             for r in &rules {
-                text.push_str("\n- ");
-                text.push_str(r);
+                text.push_str(&format!(
+                    "\n- {}{}{}",
+                    r["content"].as_str().unwrap_or_default(),
+                    note_suffix(r),
+                    day_suffix(r)
+                ));
             }
+            update_state(data_dir, &context, |state| {
+                view::note(
+                    &mut state.injected,
+                    rules.iter().filter_map(Shown::of).collect(),
+                );
+            });
             options.client.inject("PreToolUse", &text, borrowed);
         }
         HookEvent::PreCompact => {
             // The injection ledger mirrors what is in the model's context;
             // compaction destroys that context, so the mirror must reset or
             // it would block re-injection of memories the model just lost.
-            forget_injected(data_dir, &session_id);
+            forget_injected(data_dir, &context_id(&payload, &session_id));
 
             // The long session is about to lose context; make sure everything
             // captured so far is durable.
@@ -758,11 +799,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
 }
 
 fn forget_injected(dir: &Path, session_id: &str) {
-    let mut state = load_state(dir, session_id);
-    if !state.injected.is_empty() {
-        state.injected.clear();
-        save_state(dir, session_id, &state);
-    }
+    update_state(dir, session_id, |state| state.injected.clear());
 }
 
 /// Get queued entries on their way. The cloud is sent to from here; the local
@@ -978,6 +1015,7 @@ async fn flush_entries(
                                 .and_then(|v| v.as_str())
                                 .map(str::to_string),
                             e.get("session_id").and_then(|v| v.as_str()).unwrap_or(""),
+                            e.get("local_time").and_then(|v| v.as_str()),
                         ),
                     )
                     .await
@@ -1389,16 +1427,63 @@ fn note_suffix(m: &serde_json::Value) -> String {
     out
 }
 
-/// Render backend context JSON ({memories: [...], pain: [...]}) into the text
-/// injected into the model context. Returns None when there is nothing worth
-/// injecting.
-fn format_context(ctx: &serde_json::Value) -> Option<String> {
-    let memories = ctx.get("memories").and_then(|v| v.as_array());
-    let pains = ctx.get("pain").and_then(|v| v.as_array());
+/// What a prompt hook prints.
+#[derive(Default)]
+struct Printed {
+    /// None when there is nothing worth injecting.
+    text: Option<String>,
+    /// What the assistant has in front of it from now on.
+    in_view: Vec<Shown>,
+    /// The memories recalled for this prompt, for the report on their use.
+    recalled: Vec<String>,
+}
+
+/// Render backend context JSON ({memories: [...], corrections: [...], pain:
+/// [...]}) into the text injected into the model context. `before` is what the
+/// assistant was shown so far.
+fn format_context(ctx: &serde_json::Value, before: &[Shown]) -> Printed {
+    let list = |field: &str| ctx.get(field).and_then(|v| v.as_array());
+    let memories = list("memories");
+    let pains = list("pain");
+    let mut in_view: Vec<Shown> = Vec::new();
+    let mut recalled: Vec<String> = Vec::new();
+
+    let mut reminders = String::new();
+    for m in memories
+        .into_iter()
+        .flatten()
+        .filter(|m| view::is_reminder(m))
+    {
+        let line = view::reminder_line(m);
+        if reminders.len() + line.len() > CONTEXT_CHAR_BUDGET {
+            continue;
+        }
+        reminders.push_str(&line);
+        in_view.extend(Shown::of(m));
+        recalled.extend(view::string(m, "id"));
+    }
+
+    // One that does not fit is told with the next prompt.
+    let mut corrections = String::new();
+    for c in list("corrections").into_iter().flatten() {
+        let Some((line, shown)) = view::correction(c, before) else {
+            continue;
+        };
+        if corrections.len() + line.len() > CONTEXT_CHAR_BUDGET {
+            continue;
+        }
+        corrections.push_str(&line);
+        view::note(&mut in_view, shown);
+    }
 
     let mut out = String::new();
     if let Some(memories) = memories {
         for m in memories {
+            // A correction may have told it a few lines above.
+            let id = view::string(m, "id");
+            if view::is_reminder(m) || in_view.iter().any(|s| Some(&s.id) == id.as_ref()) {
+                continue;
+            }
             let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
             if content.is_empty() {
                 continue;
@@ -1418,6 +1503,8 @@ fn format_context(ctx: &serde_json::Value) -> Option<String> {
                 break;
             }
             out.push_str(&line);
+            in_view.extend(Shown::of(m));
+            recalled.extend(id);
         }
     }
 
@@ -1441,8 +1528,9 @@ fn format_context(ctx: &serde_json::Value) -> Option<String> {
     // memory just silently stopped storing.
     let limit_notice = ctx.get("limit_notice").and_then(|v| v.as_str());
 
-    if out.is_empty() && warnings.is_empty() && limit_notice.is_none() {
-        return None;
+    let own = [&reminders, &corrections, &out, &warnings];
+    if own.iter().all(|s| s.is_empty()) && limit_notice.is_none() {
+        return Printed::default();
     }
 
     let mut text = String::new();
@@ -1453,10 +1541,42 @@ fn format_context(ctx: &serde_json::Value) -> Option<String> {
     }
     text.push_str("Relevant memories from MenteDB (persistent memory):\n");
     text.push_str(&out);
-    if !warnings.is_empty() {
-        text.push_str(&warnings);
+    text.push_str(&warnings);
+    if !corrections.is_empty() {
+        text.push_str("## Corrections\n");
+        text.push_str(&corrections);
     }
-    Some(text)
+    if !reminders.is_empty() {
+        text.push_str(view::REMINDERS);
+        text.push_str(&reminders);
+    }
+    Printed {
+        text: Some(text),
+        in_view,
+        recalled,
+    }
+}
+
+/// Standing rules printed at the start of a session.
+const SESSION_RULES_MAX: usize = 30;
+
+/// What `format_session_context` put in front of the assistant. The profile is
+/// rebuilt all the time, so it is not corrected, only not sent again.
+fn session_in_view(ctx: &serde_json::Value) -> Vec<Shown> {
+    let list = |field: &str| ctx.get(field).and_then(|v| v.as_array());
+    let rules = list("always").into_iter().flatten();
+    let ids = list("always_in_view").into_iter().flatten();
+    let mut shown: Vec<Shown> = rules
+        .zip(ids)
+        .take(SESSION_RULES_MAX)
+        .filter_map(|(text, v)| {
+            Shown::of(&json!({ "id": v["id"], "version": v["version"], "content": text }))
+        })
+        .collect();
+    shown.extend(Shown::of(
+        &json!({ "id": ctx["profile_id"], "content": ctx["profile"] }),
+    ));
+    shown
 }
 
 /// Render session-start JSON ({profile, always: [...]}) as plain stdout text.
@@ -1490,7 +1610,7 @@ fn format_session_context(ctx: &serde_json::Value) -> Option<String> {
     }
     if !always.is_empty() {
         text.push_str("## Standing rules (always apply)\n");
-        for a in always.iter().take(30) {
+        for a in always.iter().take(SESSION_RULES_MAX) {
             text.push_str(&format!("- {a}\n"));
         }
     }
@@ -1501,6 +1621,11 @@ fn format_session_context(ctx: &serde_json::Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// What is printed when nothing was shown before.
+    fn printed(ctx: &serde_json::Value) -> Option<String> {
+        format_context(ctx, &[]).text
+    }
+
     #[test]
     fn format_context_renders_memories_and_pain() {
         let ctx = json!({
@@ -1509,7 +1634,7 @@ mod tests {
             ],
             "pain": [ { "description": "deploy without tests broke prod", "intensity": 0.9 } ],
         });
-        let text = format_context(&ctx).unwrap();
+        let text = printed(&ctx).unwrap();
         assert!(text.contains("[semantic] User prefers Rust"));
         assert!(text.contains("WARNING (past failure): deploy without tests broke prod"));
     }
@@ -1525,8 +1650,105 @@ mod tests {
 
     #[test]
     fn format_context_empty_returns_none() {
-        assert!(format_context(&json!({ "memories": [], "pain": [] })).is_none());
-        assert!(format_context(&json!({})).is_none());
+        assert!(printed(&json!({ "memories": [], "pain": [] })).is_none());
+        assert!(printed(&json!({})).is_none());
+    }
+
+    #[test]
+    fn only_what_is_printed_counts_as_shown() {
+        let memories: Vec<serde_json::Value> = (0..20)
+            .map(|i| {
+                json!({
+                    "id": i.to_string(), "version": "1", "memory_type": "semantic",
+                    "content": "x".repeat(1_000),
+                })
+            })
+            .collect();
+        let p = format_context(&json!({ "memories": memories }), &[]);
+        let lines = p.text.unwrap().matches("- [semantic]").count();
+        assert_eq!(p.in_view.len(), lines);
+        assert_eq!(p.recalled.len(), lines);
+        assert!(lines < 20);
+    }
+
+    #[test]
+    fn reminders_and_corrections_have_blocks_of_their_own() {
+        let before = [Shown::of(&json!({
+            "id": "old", "version": "1", "content": "Deploys go out on Friday"
+        }))
+        .unwrap()];
+        let now = json!({ "id": "new", "version": "1", "content": "Deploys go out on Monday" });
+        let ctx = json!({
+            "memories": [
+                { "id": "r", "version": "1", "content": "Rotate the signing key", "reason": "moment",
+                  "reminder": { "state": "waiting", "when": "the release is out", "due": null } },
+                { "id": "new", "version": "1", "content": "Deploys go out on Monday",
+                  "memory_type": "semantic", "reason": "relevant" },
+                { "id": "m", "version": "1", "content": "Tea at four", "memory_type": "semantic" },
+            ],
+            "corrections": [
+                { "id": "old", "version": "1-ended", "change": "replaced", "now": now },
+            ],
+        });
+        let p = format_context(&ctx, &before);
+        let text = p.text.unwrap();
+        assert!(
+            text.contains("- [r] Rotate the signing key (when the release is out)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("[memory] Rotate"), "{text}");
+        assert_eq!(
+            text.matches("Deploys go out on Monday").count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("Tea at four"));
+        // A correction was not recalled, so its use is not measured.
+        assert_eq!(p.recalled, ["r", "m"]);
+        let mut ids: Vec<&str> = p.in_view.iter().map(|s| s.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["m", "new", "old", "r"]);
+    }
+
+    #[test]
+    fn what_a_session_starts_with_counts_as_shown() {
+        let ctx = json!({
+            "profile": "Works on trading systems", "profile_id": "p",
+            "always": ["never commit secrets"],
+            "always_in_view": [{ "id": "r", "version": "3" }],
+        });
+        let shown = session_in_view(&ctx);
+        assert_eq!(shown[0].id, "r");
+        assert_eq!(shown[0].version.as_deref(), Some("3"));
+        assert_eq!(shown[0].text, "never commit secrets");
+        assert_eq!((shown[1].id.as_str(), &shown[1].version), ("p", &None));
+        // From a backend that names none.
+        assert!(session_in_view(&json!({ "always": ["x"], "profile": "y" })).is_empty());
+    }
+
+    #[test]
+    fn hooks_side_by_side_do_not_lose_each_others_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                let dir = dir.path();
+                s.spawn(move || {
+                    update_state(dir, "s", |state| {
+                        let rule = json!({ "id": i.to_string(), "content": "x" });
+                        view::note(&mut state.injected, vec![Shown::of(&rule).unwrap()]);
+                    });
+                });
+            }
+        });
+        assert_eq!(load_state(dir.path(), "s").injected.len(), 16);
+        forget_injected(dir.path(), "s");
+        assert!(load_state(dir.path(), "s").injected.is_empty());
+    }
+
+    #[test]
+    fn a_subagent_has_a_context_of_its_own() {
+        assert_eq!(context_id(&json!({}), "s"), "s");
+        assert_eq!(context_id(&json!({ "agent_id": "a1" }), "s"), "a1-s");
     }
 
     #[test]
@@ -1535,7 +1757,7 @@ mod tests {
         let memories: Vec<serde_json::Value> = (0..20)
             .map(|_| json!({ "content": big, "memory_type": "Semantic" }))
             .collect();
-        let text = format_context(&json!({ "memories": memories })).unwrap();
+        let text = printed(&json!({ "memories": memories })).unwrap();
         assert!(text.len() < CONTEXT_CHAR_BUDGET + 1_200);
     }
 
@@ -1599,7 +1821,7 @@ mod tests {
         assert_eq!(state.turn_id, 0);
         state.turn_id += 1;
         state.pending_prompt = Some("hello".into());
-        save_state(dir.path(), "abc-123", &state);
+        update_state(dir.path(), "abc-123", |s| *s = state);
 
         let loaded = load_state(dir.path(), "abc-123");
         assert_eq!(loaded.turn_id, 1);
@@ -1647,7 +1869,7 @@ mod tests {
             },
             { "content": "plain memory", "memory_type": "Semantic" },
         ]});
-        let text = format_context(&ctx).unwrap();
+        let text = printed(&ctx).unwrap();
         assert!(text.contains("- [semantic] User prefers Rust [apex, pinned, 0.82]"));
         // Without metadata the line renders exactly as before.
         assert!(text.contains("- [semantic] plain memory\n"));
@@ -1671,7 +1893,7 @@ mod tests {
             // From a backend that sends no date yet.
             { "content": "Tea at four", "memory_type": "semantic", "created_at": "1770000000000000" },
         ]});
-        let text = format_context(&ctx).unwrap();
+        let text = printed(&ctx).unwrap();
         let lines: Vec<&str> = text.lines().skip(1).collect();
         assert_eq!(
             lines,

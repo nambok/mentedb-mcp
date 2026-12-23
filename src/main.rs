@@ -13,6 +13,7 @@ mod local;
 mod model;
 #[cfg(feature = "local")]
 mod relay;
+mod remind;
 #[cfg(feature = "local")]
 mod resources;
 mod state;
@@ -447,6 +448,10 @@ Don't store chitchat. Store facts, preferences, decisions, corrections.
 
 Pass a text query to search by similarity, or a memory UUID to get full content.
 Use proactively, if the user mentions a project, search for what you know about it.
+
+## Reminders
+
+"When the release is out, remind me to rotate the key": save it with `store_memory` and `remind` if you were not told that reminders are saved for you. It comes back with the context, marked `reminder`, once its time or moment has come. If it has, bring it up. When the thing itself is done, not wanted any more or for another time, call `update_reminder`. `list_reminders` shows what is open.
 
 ## forget_memory, Delete memories
 

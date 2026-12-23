@@ -96,28 +96,33 @@ impl Backend {
     }
 
     /// Injection-ready context through the engine's native attention policy
-    /// (session exclusion, ledger, knee, MMR, quotas, pinned bypass).
+    /// (session exclusion, ledger, knee, MMR, quotas, pinned bypass), with
+    /// what changed of the memories in `shown`.
     /// Returns None when the backend predates the API, so the caller can
     /// fall back to the local heuristic filter.
     pub async fn injection_context(
         &self,
         query: &str,
+        message: &str,
         session_id: &str,
-        exclude_ids: &[String],
+        shown: &[super::Shown],
     ) -> Option<serde_json::Value> {
+        let exclude_ids: Vec<&str> = shown.iter().map(|s| s.id.as_str()).collect();
+        let in_view: Vec<serde_json::Value> = shown
+            .iter()
+            .filter_map(|s| Some(json!({ "id": s.id, "version": s.version.as_ref()? })))
+            .collect();
+        let args = json!({
+            "query": query,
+            // Reminders come up by what was just said, not by the turn before.
+            "message": message,
+            "session_id": session_id,
+            "exclude_ids": exclude_ids,
+            "in_view": in_view,
+        });
         match self {
             Backend::Cloud(client) => {
-                let resp = client
-                    .call_tool(
-                        "get_injection_context",
-                        json!({
-                            "query": query,
-                            "session_id": session_id,
-                            "exclude_ids": exclude_ids,
-                        }),
-                    )
-                    .await
-                    .ok()?;
+                let resp = client.call_tool("get_injection_context", args).await.ok()?;
                 let text = resp.content.first().map(|c| c.text.clone())?;
                 if resp.is_error {
                     // Older gateway: unknown tool comes back as a tool error.
@@ -125,23 +130,10 @@ impl Backend {
                 }
                 let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
                 parsed.get("memories")?.as_array()?;
-                Some(json!({
-                    "memories": parsed["memories"],
-                    "pain": parsed.get("pain").cloned().unwrap_or_else(|| json!([])),
-                }))
+                Some(parsed)
             }
             #[cfg(feature = "local")]
-            Backend::Local(client) => client
-                .post(
-                    "/v1/injection-context",
-                    json!({
-                        "query": query,
-                        "session_id": session_id,
-                        "exclude_ids": exclude_ids,
-                    }),
-                )
-                .await
-                .ok(),
+            Backend::Local(client) => client.post("/v1/injection-context", args).await.ok(),
         }
     }
 
@@ -150,30 +142,22 @@ impl Backend {
     /// including an older gateway or daemon that does not know the call,
     /// returns an empty vec so the hook stays silent and the user's tool
     /// call is never delayed or blocked.
-    pub async fn action_rules(&self, action: &str, k: usize) -> Vec<String> {
-        fn contents(rules: Option<&serde_json::Value>) -> Vec<String> {
+    pub async fn action_rules(
+        &self,
+        action: &str,
+        k: usize,
+        exclude_ids: &[String],
+    ) -> Vec<serde_json::Value> {
+        fn contents(rules: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
             rules
                 .and_then(|r| r.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|r| {
-                            let content = r.get("content").and_then(|c| c.as_str())?;
-                            Some(format!(
-                                "{content}{}{}",
-                                super::note_suffix(r),
-                                super::day_suffix(r)
-                            ))
-                        })
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default()
         }
+        let args = json!({ "action": action, "k": k, "exclude_ids": exclude_ids });
         match self {
             Backend::Cloud(client) => {
-                let Ok(resp) = client
-                    .call_tool("get_action_rules", json!({ "action": action, "k": k }))
-                    .await
-                else {
+                let Ok(resp) = client.call_tool("get_action_rules", args).await else {
                     return Vec::new();
                 };
                 if resp.is_error {
@@ -190,10 +174,7 @@ impl Backend {
             }
             #[cfg(feature = "local")]
             Backend::Local(client) => {
-                let Ok(v) = client
-                    .post("/v1/action-rules", json!({ "action": action, "k": k }))
-                    .await
-                else {
+                let Ok(v) = client.post("/v1/action-rules", args).await else {
                     return Vec::new();
                 };
                 contents(v.get("rules"))
@@ -236,6 +217,7 @@ impl Backend {
         turn_id: u64,
         project_context: Option<String>,
         session_id: &str,
+        local_time: Option<&str>,
     ) -> anyhow::Result<()> {
         let args = json!({
             "user_message": user_message,
@@ -243,6 +225,7 @@ impl Backend {
             "turn_id": turn_id,
             "project_context": project_context,
             "session_id": session_id,
+            "local_time": local_time,
         });
         match self {
             Backend::Cloud(client) => {

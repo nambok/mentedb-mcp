@@ -12,6 +12,7 @@ mod memory;
 mod process_turn;
 mod process_turn_analysis;
 mod process_turn_helpers;
+mod reminders;
 mod types;
 
 pub use types::*;
@@ -97,11 +98,13 @@ pub(crate) fn hash_embeddings_forced() -> bool {
 }
 
 /// The tools a session gets unless it asks for all of them.
-pub(crate) const ESSENTIAL_TOOLS: [&str; 6] = [
+pub(crate) const ESSENTIAL_TOOLS: [&str; 8] = [
     "process_turn",
     "store_memory",
     "search_memories",
     "forget_memory",
+    "list_reminders",
+    "update_reminder",
     "get_unprocessed_turns",
     "save_facts",
 ];
@@ -205,7 +208,8 @@ impl MenteDbServer {
             + Self::tool_router_ingest()
             + Self::tool_router_process_turn()
             + Self::tool_router_context()
-            + Self::tool_router_facts();
+            + Self::tool_router_facts()
+            + Self::tool_router_reminders();
         if !full {
             for tool in router.list_all() {
                 if !ESSENTIAL_TOOLS.contains(&tool.name.as_ref()) {
@@ -354,13 +358,14 @@ pub(crate) fn memory_node_to_json(mem: &MemoryNode) -> serde_json::Value {
     })
 }
 
-/// What a reader needs to weigh a memory: the day it is from, and a note when
-/// it is not the user's own word.
+/// What a reader needs to weigh a memory: the day it is from, a note when it is
+/// not the user's own word, and for a reminder what it is for.
 pub(crate) fn add_when_and_who(node: &MemoryNode, item: &mut serde_json::Value) {
     item["date"] = json!(node.date());
     if let Some(note) = node.origin_note() {
         item["note"] = json!(note);
     }
+    reminders::add(node, item);
 }
 
 /// The same, with the version of the fact this one replaced.

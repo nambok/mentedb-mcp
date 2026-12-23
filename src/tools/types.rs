@@ -25,6 +25,11 @@ pub struct StoreMemoryRequest {
     #[serde(default)]
     pub situations: Vec<String>,
     #[schemars(
+        description = "Makes this a reminder: content says what is to be done, this says when. It comes up at that time or moment until it is marked done or cancelled with update_reminder"
+    )]
+    #[serde(default)]
+    pub remind: Option<crate::remind::Remind>,
+    #[schemars(
         description = "Whose word it is: user (they said it or clearly agreed), assistant (only the assistant said it) or other (someone else's, passed on). Leave out when not known"
     )]
     pub said_by: Option<String>,

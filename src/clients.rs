@@ -178,6 +178,8 @@ const GEMINI_HOOKS: &[Hook] = &[
     hook("BeforeAgent", "user-prompt", None, Some(30_000)),
     hook("AfterAgent", "stop", None, Some(30_000)),
     hook("SessionStart", "session-start", None, Some(30_000)),
+    // Without it, what was shown before would stay withheld afterwards.
+    hook("PreCompress", "pre-compact", None, Some(30_000)),
 ];
 
 struct Client {

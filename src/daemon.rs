@@ -487,10 +487,29 @@ struct InjectionContextRequest {
     session_id: Option<String>,
     #[serde(default)]
     exclude_ids: Vec<String>,
+    /// What the user just said, when `query` holds more than that.
+    #[serde(default)]
+    message: Option<String>,
+    /// What the client has shown, with the version of each.
+    #[serde(default)]
+    in_view: Vec<InViewItem>,
     #[serde(default)]
     max_items: Option<usize>,
     #[serde(default)]
     max_episodic: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct InViewItem {
+    id: String,
+    version: String,
+}
+
+fn memory_ids(ids: &[String]) -> Vec<mentedb::prelude::MemoryId> {
+    ids.iter()
+        .filter_map(|s| uuid::Uuid::parse_str(s).ok())
+        .map(mentedb::prelude::MemoryId)
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -501,6 +520,10 @@ struct ActionRulesRequest {
     action: String,
     #[serde(default)]
     k: Option<usize>,
+    /// Rules the assistant has in front of it. Left out, and no weaker ones
+    /// take their place.
+    #[serde(default)]
+    exclude_ids: Vec<String>,
 }
 
 /// The memories that bear on an action the agent is about to take, for the
@@ -534,11 +557,14 @@ async fn action_rules(
             tracing::error!(error = %e, "action rules recall failed");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
+    let shown = memory_ids(&req.exclude_ids);
     let items: Vec<serde_json::Value> = rules
         .iter()
+        .filter(|n| !shown.contains(&n.id))
         .map(|n| {
             let mut item = json!({
                 "id": n.id.to_string(),
+                "version": db.version_in_view(n),
                 "content": n.content,
                 "created_at": n.created_at,
             });
@@ -559,12 +585,18 @@ async fn injection_context(
     settle(&state).await;
     let db = server.db_ref();
     let embedding = db.embed_text(&req.query).ok().flatten().unwrap_or_default();
-    let exclude: Vec<mentedb::prelude::MemoryId> = req
-        .exclude_ids
+    let in_view: Vec<mentedb::InView> = req
+        .in_view
         .iter()
-        .filter_map(|s| uuid::Uuid::parse_str(s).ok())
-        .map(mentedb::prelude::MemoryId)
+        .filter_map(|v| {
+            Some(mentedb::InView {
+                id: mentedb::prelude::MemoryId(uuid::Uuid::parse_str(&v.id).ok()?),
+                version: v.version.clone(),
+            })
+        })
         .collect();
+    let mut exclude = memory_ids(&req.exclude_ids);
+    exclude.extend(in_view.iter().map(|v| v.id));
 
     let query = mentedb::injection::InjectionQuery {
         embedding: &embedding,
@@ -581,33 +613,59 @@ async fn injection_context(
         // projects.
         current_project: None,
     };
-    let selected = db.recall_for_injection(&query).map_err(|e| {
+    let selected = match req.message.as_deref().filter(|m| !m.trim().is_empty()) {
+        Some(message) => db.recall_for_message(message, &query),
+        None => db.recall_for_injection_report(&query),
+    }
+    .map_err(|e| {
         tracing::error!(error = %e, "injection recall failed");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
     let memories: Vec<serde_json::Value> = selected
+        .items
         .iter()
         .map(|c| {
             let mut item = json!({
                 "id": c.node.id.to_string(),
+                "version": db.version_in_view(&c.node),
                 "content": c.node.content,
                 "memory_type": memory_type_str(&c.node.memory_type),
                 "tags": c.node.tags,
                 "created_at": c.node.created_at.to_string(),
                 "score": c.score,
-                "reason": match c.reason {
-                    mentedb::injection::SelectionReason::Pinned => "pinned",
-                    mentedb::injection::SelectionReason::Relevant => "relevant",
-                    mentedb::injection::SelectionReason::ModeRule => "mode_rule",
-                    mentedb::injection::SelectionReason::Situation => "situation",
-                },
+                "reason": c.reason.as_str(),
             });
             crate::tools::add_history(&db, &c.node, &mut item);
             item
         })
         .collect();
-    Ok(Json(json!({ "memories": memories, "pain": [] })))
+    let corrections: Vec<serde_json::Value> = db
+        .corrections(&in_view, None, None)
+        .iter()
+        .map(|c| {
+            let now = c.change.now().map(|n| {
+                let mut item = json!({
+                    "id": n.id.to_string(),
+                    "version": db.version_in_view(n),
+                    "content": n.content,
+                });
+                crate::tools::add_when_and_who(n, &mut item);
+                item
+            });
+            json!({
+                "id": c.id.to_string(),
+                "change": c.change.as_str(),
+                "version": c.version,
+                "now": now,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "memories": memories,
+        "corrections": corrections,
+        "pain": [],
+    })))
 }
 
 #[derive(Deserialize)]

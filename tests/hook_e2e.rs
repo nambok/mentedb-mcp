@@ -502,6 +502,33 @@ fn pre_tool_use_injects_action_rules_before_commit() {
         "the hook must never emit a permission decision"
     );
 
+    // It is in front of the assistant now, so the next commit does not bring it
+    // again. A subagent has not seen it, and a compaction takes it away.
+    let commit = |extra: serde_json::Value| {
+        let mut payload = serde_json::json!({
+            "session_id": "sess-pre",
+            "tool_name": "Bash",
+            "tool_input": { "command": "git commit -m \"fix: y\"" },
+        });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        run_hook(dir.path(), "pre-tool-use", &payload)
+    };
+    let out = commit(serde_json::json!({}));
+    assert!(!out.contains("Co-Authored-By"), "told twice: {out}");
+    let out = commit(serde_json::json!({ "agent_id": "helper" }));
+    assert!(out.contains("Co-Authored-By"), "withheld: {out}");
+    run_hook(
+        dir.path(),
+        "pre-compact",
+        &serde_json::json!({ "session_id": "sess-pre" }),
+    );
+    // The same payload within moments would count as the same event.
+    let out = commit(serde_json::json!({ "cwd": "/tmp/myproj" }));
+    assert!(out.contains("Co-Authored-By"), "lost at compaction: {out}");
+
     // A clearly unrelated action surfaces no governing rule. (Fine
     // distinctions between sibling commands, git log vs git commit, are
     // embedder-quality dependent and covered deterministically by the engine's

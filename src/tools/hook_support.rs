@@ -65,11 +65,11 @@ impl MenteDbServer {
     /// always-scoped memory.
     pub(crate) fn hook_session_context(&self) -> serde_json::Value {
         let db = &*self.db;
-        let profile = db.user_profile().map(|m| m.content);
-        let always: Vec<String> = recall_all_memories(db)
+        let profile = db.user_profile();
+        let always: Vec<MemoryNode> = recall_all_memories(db)
             .into_iter()
-            .filter(|sm| sm.memory.tags.iter().any(|t| t == "scope:always"))
-            .map(|sm| sm.memory.content)
+            .map(|sm| sm.memory)
+            .filter(|m| m.tags.iter().any(|t| t == "scope:always"))
             .collect();
 
         // A configured model does this in the background; then nobody is asked.
@@ -78,7 +78,17 @@ impl MenteDbServer {
         } else {
             self.waiting_turns()
         };
-        json!({ "profile": profile, "always": always, "waiting_turns": waiting })
+        json!({
+            "profile": profile.as_ref().map(|m| &m.content),
+            "profile_id": profile.as_ref().map(|m| m.id.to_string()),
+            "always": always.iter().map(|m| &m.content).collect::<Vec<_>>(),
+            // The same ones, for the client to keep track of what it shows.
+            "always_in_view": always
+                .iter()
+                .map(|m| json!({ "id": m.id.to_string(), "version": db.version_in_view(m) }))
+                .collect::<Vec<_>>(),
+            "waiting_turns": waiting,
+        })
     }
 
     /// Store a lightweight episodic "action" note, captured live during a

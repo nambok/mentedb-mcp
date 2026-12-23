@@ -112,9 +112,14 @@ Skills: how a whole job is done, for the next time someone does it for another
 target. `commands` are what was run in a turn, in order; `FAILED:` follows one
 that did not work.
 - Save one when the conversation shows a job of several steps in an order that was
-  finished: the commands it needed succeeded in the end and nothing that was asked
-  for is left open. Looking around, questions, one small change, or a job that was
-  given up or is still going on is none.
+  carried through. First find what the user asked for, then the command that
+  delivered it. When the conversation stops before that command, or says that
+  something will be done next or again, the job is not finished: save none. A
+  question or a small wish on the side, or a last message without an answer, does
+  not make it unfinished. Looking around, questions, one small change or a job that
+  was given up are no job.
+- `delivered_by`: the command that brought exactly what was asked for and worked.
+  Without one there is no skill.
 - Write the clean way, as someone would do it who already knows everything learned
   here: leave out detours, failed attempts and looking around, put what fixed a
   failure in the place where it belongs from the start, and keep every wait, check
@@ -127,8 +132,10 @@ that did not work.
 - `not_when`: requests that sound alike but need only a part of it or something
   else, only if the conversation shows it. `check`: what shows that the whole job
   is done.
-- `situations`: 5 messages a person might send who wants this job done, for other
-  targets and in other words.
+- `situations`: 6 messages a person might send who wants this job done for another
+  target. The first two are the request that was made here, in the words the user
+  used, with other names in it. Then two short ones, under ten words, the plain way
+  people type. Then two in other words.
 - When it is one of the `known_skills` done again, compare the steps. Save nothing
   when the known ones already say it all. Only when a step is missing, wrong or done
   differently now, save the whole job anew with its `replaces_id`: keep every known

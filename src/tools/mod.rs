@@ -3,6 +3,7 @@ mod consolidation;
 mod context;
 mod enrichment;
 mod facts;
+pub(crate) use facts::SKILL;
 mod graph;
 mod handler;
 mod hook_support;

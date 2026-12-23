@@ -145,6 +145,10 @@ struct SessionState {
     /// ping-pongs: edit A, run tests, edit A again.
     #[serde(default)]
     recent_note_hashes: Vec<u64>,
+    /// Commands run since the last stored turn, in order, with how those that
+    /// failed did. They go with the next turn that is stored.
+    #[serde(default)]
+    commands: Vec<String>,
 }
 
 /// Claude Code injects background task notifications, system reminders, and
@@ -522,9 +526,21 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     state.last_user_message = Some(user_message.chars().take(600).collect());
                 }
                 let outcome_ids = std::mem::take(&mut state.last_injected);
-                Some((user_message, state.turn_id, store_turn, outcome_ids))
+                // Work done after a mere "ok" goes with the next turn.
+                let commands = if store_turn {
+                    std::mem::take(&mut state.commands)
+                } else {
+                    Vec::new()
+                };
+                Some((
+                    user_message,
+                    state.turn_id,
+                    store_turn,
+                    outcome_ids,
+                    commands,
+                ))
             });
-            let Some((user_message, turn_id, store_turn, outcome_ids)) = ended else {
+            let Some((user_message, turn_id, store_turn, outcome_ids, commands)) = ended else {
                 return Ok(());
             };
 
@@ -547,6 +563,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                         "turn_id": turn_id,
                         "project": project,
                         "session_id": session_id,
+                        "commands": commands,
                         // A queued turn can be sent much later, and a reminder
                         // in it may be for "tomorrow".
                         "local_time": crate::remind::local_time(),
@@ -665,6 +682,17 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // Capture significant actions as they happen so an interrupted
             // long session never loses its work, and mid-session decisions
             // become memory immediately rather than only at Stop.
+            if let Some(line) = command_line(&payload) {
+                update_state(data_dir, &session_id, |state| {
+                    state.commands.push(line);
+                    let excess = state.commands.len().saturating_sub(MAX_TURN_COMMANDS);
+                    state.commands.drain(..excess);
+                });
+            }
+            // What failed is told with its turn; a note is about what was done.
+            if payload["hook_event_name"] == "PostToolUseFailure" {
+                return Ok(());
+            }
             let Some(note) = summarize_tool_action(&payload) else {
                 return Ok(());
             };
@@ -1006,18 +1034,15 @@ async fn flush_entries(
                 } else {
                     tokio::time::timeout(
                         SINGLE_CALL_TIMEOUT,
-                        backend.store_turn(
-                            user,
-                            e.get("assistant_response")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(""),
-                            e.get("turn_id").and_then(|v| v.as_u64()).unwrap_or(1),
-                            e.get("project")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string),
-                            e.get("session_id").and_then(|v| v.as_str()).unwrap_or(""),
-                            e.get("local_time").and_then(|v| v.as_str()),
-                        ),
+                        backend.store_turn(json!({
+                            "user_message": user,
+                            "assistant_response": e["assistant_response"].as_str().unwrap_or(""),
+                            "turn_id": e["turn_id"].as_u64().unwrap_or(1),
+                            "project_context": e["project"].as_str(),
+                            "session_id": e["session_id"].as_str().unwrap_or(""),
+                            "local_time": e["local_time"].as_str(),
+                            "commands": e["commands"].as_array().cloned().unwrap_or_default(),
+                        })),
                     )
                     .await
                     .is_ok_and(|r| r.is_ok())
@@ -1153,6 +1178,41 @@ fn action_text(command: &str) -> String {
     redact(command).chars().take(ACTION_TEXT_CHARS).collect()
 }
 
+/// Most commands kept with one turn, the newest.
+const MAX_TURN_COMMANDS: usize = 60;
+const MAX_COMMAND_CHARS: usize = 400;
+const MAX_ERROR_CHARS: usize = 200;
+
+/// A command as it is kept with its turn: what was run and, when it failed,
+/// how. Commands that only look around are left out, unless they failed.
+fn command_line(payload: &serde_json::Value) -> Option<String> {
+    if payload["tool_name"] != "Bash" || payload["is_interrupt"] == true {
+        return None;
+    }
+    let command = payload["tool_input"]["command"].as_str()?.trim();
+    let failed = payload["hook_event_name"] == "PostToolUseFailure";
+    // "cd app && make release" is more than a look.
+    let single = !["&&", ";", "|", "\n"].iter().any(|j| command.contains(j));
+    let looks = single
+        && READ_ONLY_BASH.iter().any(|p| {
+            let rest = command.strip_prefix(p);
+            rest.is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+        });
+    if command.is_empty() || (looks && !failed) {
+        return None;
+    }
+    let cut = |text: &str, most: usize| -> String { redact(text).chars().take(most).collect() };
+    let command = cut(command, MAX_COMMAND_CHARS);
+    if !failed {
+        return Some(command);
+    }
+    let error = payload["error"].as_str().unwrap_or("").trim();
+    Some(format!(
+        "{command}\nFAILED: {}",
+        cut(error, MAX_ERROR_CHARS)
+    ))
+}
+
 /// The project a hook ran in: the name of its working directory.
 fn project_name(payload: &serde_json::Value) -> Option<String> {
     let cwd = payload.get("cwd").and_then(|v| v.as_str())?;
@@ -1194,6 +1254,9 @@ fn summarize_tool_action(payload: &serde_json::Value) -> Option<String> {
 }
 
 const CONTEXT_CHAR_BUDGET: usize = 4_000;
+/// Room for the steps of a job, on top of the rest: cut short they are of no
+/// use, and they must not push out what else is known.
+const SKILL_CHAR_BUDGET: usize = 6_000;
 
 /// Raw turns younger than this are either still in the model's context or
 /// fresh in the user's head; injecting them is echo, not memory. Distilled
@@ -1478,6 +1541,7 @@ fn format_context(ctx: &serde_json::Value, before: &[Shown]) -> Printed {
     }
 
     let mut out = String::new();
+    let mut skills = String::new();
     if let Some(memories) = memories {
         for m in memories {
             // A correction may have told it a few lines above.
@@ -1500,10 +1564,16 @@ fn format_context(ctx: &serde_json::Value, before: &[Shown]) -> Printed {
                 note_suffix(m),
                 provenance_suffix(m)
             );
-            if out.len() + line.len() > CONTEXT_CHAR_BUDGET {
+            if has_tag(m, "skill") {
+                if skills.len() + line.len() > SKILL_CHAR_BUDGET {
+                    continue;
+                }
+                skills.push_str(&line);
+            } else if out.len() + line.len() > CONTEXT_CHAR_BUDGET {
                 break;
+            } else {
+                out.push_str(&line);
             }
-            out.push_str(&line);
             in_view.extend(Shown::of(m));
             recalled.extend(id);
         }
@@ -1529,7 +1599,7 @@ fn format_context(ctx: &serde_json::Value, before: &[Shown]) -> Printed {
     // memory just silently stopped storing.
     let limit_notice = ctx.get("limit_notice").and_then(|v| v.as_str());
 
-    let own = [&reminders, &corrections, &out, &warnings];
+    let own = [&reminders, &corrections, &skills, &out, &warnings];
     if own.iter().all(|s| s.is_empty()) && limit_notice.is_none() {
         return Printed::default();
     }
@@ -1541,6 +1611,7 @@ fn format_context(ctx: &serde_json::Value, before: &[Shown]) -> Printed {
         ));
     }
     text.push_str("Relevant memories from MenteDB (persistent memory):\n");
+    text.push_str(&skills);
     text.push_str(&out);
     text.push_str(&warnings);
     if !corrections.is_empty() {
@@ -1873,6 +1944,57 @@ mod tests {
             summarize_tool_action(&bash).as_deref(),
             Some("Ran command: cargo test --workspace")
         );
+    }
+
+    #[test]
+    fn commands_are_kept_with_how_they_failed() {
+        let ran = |event: &str, command: &str, error: &str| {
+            command_line(&json!({
+                "hook_event_name": event, "tool_name": "Bash",
+                "tool_input": { "command": command }, "error": error,
+            }))
+        };
+        let done = |command: &str| ran("PostToolUse", command, "");
+        assert_eq!(
+            done("cd app && make release").as_deref(),
+            Some("cd app && make release")
+        );
+        assert_eq!(
+            done("cdk deploy").as_deref(),
+            Some("cdk deploy"),
+            "not a cd"
+        );
+        assert_eq!(done("cd app"), None);
+        assert_eq!(done("git status --short"), None);
+        assert_eq!(done("  "), None);
+        assert_eq!(
+            ran("PostToolUseFailure", "ls dist", "Exit code 1\nno such file").as_deref(),
+            Some("ls dist\nFAILED: Exit code 1\nno such file")
+        );
+        let long = done(&"x".repeat(5_000)).unwrap();
+        assert_eq!(long.chars().count(), MAX_COMMAND_CHARS);
+        let stopped = json!({
+            "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": { "command": "make" }, "is_interrupt": true,
+        });
+        assert_eq!(command_line(&stopped), None);
+    }
+
+    #[test]
+    fn the_steps_of_a_job_are_shown_whole_and_push_nothing_out() {
+        let steps = format!("How to release\n1. {}", "tag it ".repeat(500));
+        let facts: Vec<_> = (0..5)
+            .map(|i| json!({ "id": format!("f{i}"), "memory_type": "semantic", "content": format!("fact {i} {}", "x".repeat(700)) }))
+            .collect();
+        let mut memories = vec![
+            json!({ "id": "s", "memory_type": "procedural", "tags": ["skill"], "content": steps }),
+        ];
+        memories.extend(facts);
+        let text = format_context(&json!({ "memories": memories }), &[])
+            .text
+            .unwrap();
+        assert!(text.contains(&steps));
+        assert!(text.contains("fact 4"));
     }
 
     #[test]

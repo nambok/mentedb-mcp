@@ -387,6 +387,82 @@ fn post_tool_use_captures_action_live() {
     assert!(out.trim().is_empty());
 }
 
+/// What was run, and what failed, goes with the turn it was run in. A turn too
+/// short to store hands it on to the next.
+#[test]
+fn commands_go_with_the_turn() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let hook = |event: &str, name: &str, more: serde_json::Value| {
+        let mut payload = serde_json::json!({
+            "session_id": "sess-cmd", "cwd": "/tmp/shop", "hook_event_name": name,
+        });
+        for (k, v) in more.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        // Nothing listens on this port: what is sent stays queued on disk.
+        let mut child = Command::new(BIN)
+            .args(["--data-dir", dir.path().to_str().unwrap(), "hook", event])
+            .env("HOME", dir.path())
+            .env("MENTEDB_API_KEY", "test-key")
+            .env("MENTEDB_API_URL", "http://127.0.0.1:9")
+            .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = payload.to_string();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+    let bash = |command: &str, error: Option<&str>| {
+        let name = match error {
+            Some(_) => "PostToolUseFailure",
+            None => "PostToolUse",
+        };
+        let more = serde_json::json!({
+            "tool_name": "Bash", "tool_input": { "command": command }, "error": error,
+        });
+        hook("post-tool-use", name, more);
+    };
+    let say = |text: &str| {
+        hook(
+            "user-prompt",
+            "UserPromptSubmit",
+            serde_json::json!({ "prompt": text }),
+        );
+    };
+    // Two events that are the same to the letter count as one.
+    let stop = |reply: &str| {
+        let more = serde_json::json!({ "last_assistant_message": reply });
+        hook("stop", "Stop", more);
+    };
+    say("ok");
+    bash("rel push billing", Some("not tagged"));
+    stop("It is not tagged.");
+    say("tag it first and then push again");
+    bash("rel tag billing", None);
+    stop("Pushed.");
+
+    let spool = std::fs::read_to_string(dir.path().join("spool.jsonl")).unwrap();
+    let turns: Vec<serde_json::Value> = spool
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|e: &serde_json::Value| e["kind"] == "turn")
+        .collect();
+    assert_eq!(turns.len(), 1, "{spool}");
+    assert_eq!(
+        turns[0]["commands"],
+        serde_json::json!(["rel push billing\nFAILED: not tagged", "rel tag billing"])
+    );
+}
+
 #[test]
 fn hook_tolerates_garbage_input() {
     let _serial = serial();

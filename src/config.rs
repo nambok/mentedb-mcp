@@ -189,13 +189,23 @@ impl LlmConfig {
     /// The configured model, or None when no provider was chosen. A key in the
     /// environment never chooses one.
     pub fn new(provider: &str, api_key: Option<String>, model: Option<String>) -> Option<Self> {
+        Self::with(provider, api_key, model, |k| std::env::var(k).ok())
+    }
+
+    /// `new`, with the environment to read a vendor's key from.
+    fn with(
+        provider: &str,
+        api_key: Option<String>,
+        model: Option<String>,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
         let provider = provider.trim().to_lowercase();
         if provider.is_empty() || provider == "mock" {
             return None;
         }
         let api_key = api_key
             .filter(|k| !k.is_empty())
-            .or_else(|| Self::vendor_key(&provider));
+            .or_else(|| Self::vendor_key(&provider, var));
         Some(Self {
             provider,
             api_key,
@@ -205,13 +215,11 @@ impl LlmConfig {
 
     /// OPENAI_API_KEY is for OpenAI. It used to stand in for every provider,
     /// which sent it to the others.
-    fn vendor_key(provider: &str) -> Option<String> {
+    fn vendor_key(provider: &str, var: impl Fn(&str) -> Option<String>) -> Option<String> {
         if provider != "openai" {
             return None;
         }
-        std::env::var("OPENAI_API_KEY")
-            .ok()
-            .filter(|k| !k.is_empty())
+        var("OPENAI_API_KEY").filter(|k| !k.is_empty())
     }
 
     pub fn extraction(&self) -> Result<mentedb_extraction::ExtractionConfig, String> {
@@ -452,27 +460,25 @@ mod tests {
     #[cfg(feature = "local")]
     #[test]
     fn a_provider_only_gets_its_own_key() {
-        // The only test in this binary that sets this variable.
-        unsafe { std::env::set_var("OPENAI_API_KEY", "openai-key") };
-        assert!(LlmConfig::new("mock", None, None).is_none());
-        assert!(LlmConfig::new("", None, None).is_none());
-        let openai = LlmConfig::new("openai", None, None).unwrap();
+        // Given, not set: other tests read the environment at the same time.
+        let new = |provider: &str, key: Option<&str>, model: Option<&str>| {
+            LlmConfig::with(provider, key.map(Into::into), model.map(Into::into), |k| {
+                (k == "OPENAI_API_KEY").then(|| "openai-key".to_string())
+            })
+        };
+        assert!(new("mock", None, None).is_none());
+        assert!(new("", None, None).is_none());
+        let openai = new("openai", None, None).unwrap();
         assert_eq!(openai.api_key.as_deref(), Some("openai-key"));
         for other in ["anthropic", "ollama"] {
-            assert_eq!(LlmConfig::new(other, None, None).unwrap().api_key, None);
+            assert_eq!(new(other, None, None).unwrap().api_key, None);
         }
-        let given = LlmConfig::new("Anthropic", Some("own".into()), Some("m".into())).unwrap();
+        let given = new("Anthropic", Some("own"), Some("m")).unwrap();
         let extraction = given.extraction().unwrap();
         assert_eq!(extraction.api_key.as_deref(), Some("own"));
         assert_eq!(extraction.model, "m");
-        assert!(
-            LlmConfig::new("anthropic", None, None)
-                .unwrap()
-                .extraction()
-                .is_err()
-        );
+        assert!(new("anthropic", None, None).unwrap().extraction().is_err());
         assert!(!format!("{given:?}").contains("own"));
-        unsafe { std::env::remove_var("OPENAI_API_KEY") };
     }
 
     #[test]

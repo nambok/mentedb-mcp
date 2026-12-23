@@ -217,6 +217,10 @@ async fn store_entry(server: &Arc<MenteDbServer>, e: &serde_json::Value) -> anyh
                     turn_id: e.get("turn_id").and_then(|v| v.as_u64()).unwrap_or(1),
                     project_context: text("project"),
                     session_id: text("session_id"),
+                    commands: e
+                        .get("commands")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default(),
                 },
             )
             .await?;
@@ -389,6 +393,8 @@ struct TurnRequest {
     project_context: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
+    commands: Vec<String>,
 }
 
 async fn turn(
@@ -413,6 +419,7 @@ async fn run_turn(server: &MenteDbServer, req: TurnRequest) -> anyhow::Result<se
             project_context: req.project_context,
             agent_id: None,
             session_id: req.session_id,
+            commands: req.commands,
         }))
         .await?;
 
@@ -551,16 +558,11 @@ async fn action_rules(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let k = req.k.unwrap_or(6).min(12);
     // Local single-user connector: no per-agent or per-user isolation,
     // mirror the injection-context route's global owner scope.
     let rules = db
-        .recall_for_action(
-            &embedding,
-            Some(req.action.as_str()),
-            None,
-            None,
-            req.k.unwrap_or(6).min(12),
-        )
+        .recall_for_action(&embedding, Some(req.action.as_str()), None, None, k + 4)
         .map_err(|e| {
             tracing::error!(error = %e, "action rules recall failed");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -569,6 +571,10 @@ async fn action_rules(
     let items: Vec<serde_json::Value> = rules
         .iter()
         .filter(|n| !shown.contains(&n.id))
+        // The steps of a whole job belong to the request for it, not to each
+        // command on the way.
+        .filter(|n| !n.tags.iter().any(|t| t == crate::tools::SKILL))
+        .take(k)
         .map(|n| {
             let mut item = json!({
                 "id": n.id.to_string(),

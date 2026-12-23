@@ -547,6 +547,86 @@ fn a_reminder_is_saved_from_a_turn_and_closed_by_a_later_one() {
     assert_eq!(closed["reminders"][0]["reminder"]["state"], "done");
 }
 
+/// A job done once, with a failure on the way, is saved as its clean steps.
+#[test]
+fn a_finished_job_is_saved_as_a_skill() {
+    let mut p = McpProcess::spawn("skills");
+    p.initialize();
+    p.call_tool(
+        "process_turn",
+        json!({
+            "user_message": "Release the billing service.", "assistant_response": "Released.",
+            "turn_id": 1, "session_id": "a", "project_context": "shop",
+            "commands": ["rel push billing\nFAILED: not tagged", "rel tag billing", "rel push billing"],
+        }),
+    );
+    let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+    let turns = got["turns"].as_array().unwrap();
+    let ran: Vec<&Value> = turns.iter().filter(|t| t["commands"].is_string()).collect();
+    assert_eq!(ran.len(), 1, "{got}");
+    assert_eq!(
+        ran[0]["commands"],
+        "$ rel push billing\nFAILED: not tagged\n$ rel tag billing\n$ rel push billing"
+    );
+    assert_eq!(got["known_skills"], json!([]));
+    let all: Vec<Value> = turns.iter().map(|t| t["id"].clone()).collect();
+    let skill = |steps: Value, replaces: Option<&Value>| {
+        json!({
+            "goal": "release the <service> service", "worked_for": "billing", "steps": steps,
+            "check": ["the push succeeds", "the log is clean"], "source_turn_ids": [ran[0]["id"]],
+            "replaces_id": replaces, "situations": ["ship the search service", "search is ready to go out"],
+        })
+    };
+    let one = p.call_tool(
+        "save_facts",
+        json!({ "skills": [skill(json!(["rel push <service>"]), None)], "processed_turn_ids": all }),
+    );
+    assert_eq!(one["result"]["isError"], true, "one step is no job: {one}");
+    let steps = json!([
+        "rel tag <service> (a push without it is refused)",
+        "rel push <service>"
+    ]);
+    let saved = answer(&p.call_tool(
+        "save_facts",
+        json!({ "skills": [skill(steps, None)], "processed_turn_ids": all }),
+    ));
+    let id = saved["facts"][0]["id"].clone();
+    let found = answer(&p.call_tool(
+        "search_memories",
+        json!({ "query": "release the search service" }),
+    ));
+    assert!(
+        found.to_string().contains("1. rel tag <service>"),
+        "{found}"
+    );
+
+    p.call_tool(
+        "process_turn",
+        json!({
+            "user_message": "Now release the search service.", "assistant_response": "Released.",
+            "turn_id": 2, "session_id": "b", "project_context": "shop",
+            "commands": ["rel tag search", "rel push search", "rel watch search"],
+        }),
+    );
+    let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+    assert_eq!(got["known_skills"][0]["id"], id, "{got}");
+    let turn = got["turns"][0]["id"].clone();
+    let mut better = skill(
+        json!([
+            "rel tag <service>",
+            "rel push <service>",
+            "rel watch <service>"
+        ]),
+        Some(&id),
+    );
+    better["source_turn_ids"] = json!([turn]);
+    let saved = answer(&p.call_tool(
+        "save_facts",
+        json!({ "skills": [better], "processed_turn_ids": [turn] }),
+    ));
+    assert_eq!(saved["facts"][0]["replaced"], id, "{saved}");
+}
+
 /// "Make it Friday instead" only makes sense after what was said before.
 #[test]
 fn a_turn_comes_with_what_was_said_just_before_it() {

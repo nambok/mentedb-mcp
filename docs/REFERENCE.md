@@ -48,14 +48,15 @@ The two plugins bring these hooks with them. Without a plugin, this command adds
 npx mentedb-mcp@latest setup claude-code
 ```
 
-This writes six hooks into `~/.claude/settings.json` (and every other Claude Code config directory you use). The npx launcher always runs the latest version, and the hooks keep themselves current: when a new release adds a hook event, the next session start registers it automatically, so setup is a one time step.
+This writes seven hooks into `~/.claude/settings.json` (and every other Claude Code config directory you use). The npx launcher always runs the latest version, and the hooks keep themselves current: when a new release adds a hook event, the next session start registers it automatically, so setup is a one time step.
 
 | Hook | What it does |
 |------|-------------|
 | `UserPromptSubmit` | Recalls context for your prompt and injects it before the model responds. Each line says the project the memory is from (if it has one), its day, and why it was chosen |
 | `PostToolUse` | Captures significant actions (file edits, non-trivial commands) as they happen, so a long agentic session never loses work if it is interrupted |
+| `PostToolUseFailure` | Remembers which shell commands failed and how, so that a job is learned without its wrong turns |
 | `PreToolUse` | Before each shell command, sends the command text to MenteDB, with the passwords, keys and tokens it recognises removed, and injects the stored rules that bear on it, matched by meaning rather than a fixed list of actions, so commit style and PR format preferences apply at the moment they matter. It never approves or blocks a command, gives up after 1.5 seconds, and prints nothing on failure |
-| `Stop` | Stores the completed turn (your prompt plus the assistant's answer) through the full cognitive pipeline |
+| `Stop` | Stores the completed turn: your prompt, the assistant's answer and the shell commands it ran, with the passwords, keys and tokens it recognises removed |
 | `PreCompact` | Makes everything captured so far durable before Claude Code compacts a long session |
 | `SessionStart` | Injects your user profile (who you are, and the preferences you stated yourself) and always-scoped memories at session start, resume, and right after context compaction. After a compaction also what you said earlier in that conversation and still holds, up to 40 entries, rules first |
 
@@ -178,6 +179,12 @@ The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and
 ```
 
 `due` takes a time instead of a moment, or besides it. Without an offset it is read on the clock of the user's computer; for this the time and its offset are sent to the cloud with each turn.
+
+### Skills
+
+When a conversation shows a whole job of several steps done and working, such as a release or a key rotation, how it is done is saved as a skill: the commands in order, the waits and checks between them, when not to use it and what shows that it is done. Failed attempts are left out, and what fixed them is in its place from the start. The next time someone wants that job done for another target, the steps come up by themselves. A job done again in a better way replaces the old steps.
+
+There is nothing to turn on. The Claude Code hooks send the commands along. Any other client can pass them to `process_turn` as `commands`, one string each in order. After one that failed, add a new line with `FAILED:` and the error.
 
 ### What a session has in view
 

@@ -873,6 +873,25 @@ async fn load(
     Ok(())
 }
 
+/// Merge memories that say the same thing, here rather than inside a turn that
+/// someone is waiting for. The engine decides whether the day's merge is due.
+/// It does not count as use: the daemon still stops when nobody needs it.
+async fn merge_when_due(state: &DaemonState) {
+    while let Some(server) = state.server.get().map(Arc::clone) {
+        let merge = tokio::task::spawn_blocking(move || server.db_ref().consolidate_if_due());
+        match merge.await {
+            Ok(Ok(Some(merged))) => tracing::info!(merged, "similar memories merged"),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => tracing::warn!(error = %e, "could not merge similar memories"),
+            Err(e) => tracing::warn!(error = %e, "merging similar memories stopped early"),
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(60 * 60)) => {}
+            () = state.shutdown.cancelled() => return,
+        }
+    }
+}
+
 async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)?;
@@ -934,7 +953,9 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
             if let Err(e) = load(&state, db, config).await {
                 *state.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
                 state.shutdown.cancel();
+                return;
             }
+            merge_when_due(&state).await;
         });
     }
     if let Some(limit) = idle_limit() {

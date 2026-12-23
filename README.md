@@ -45,7 +45,7 @@ This writes six hooks into `~/.claude/settings.json` (and every other Claude Cod
 | `PreToolUse` | Before each shell command, sends the command text to MenteDB, with the passwords, keys and tokens it recognises removed, and injects the stored rules that bear on it, matched by meaning rather than a fixed list of actions, so commit style and PR format preferences apply at the moment they matter. It never approves or blocks a command, gives up after 1.5 seconds, and prints nothing on failure |
 | `Stop` | Stores the completed turn (your prompt plus the assistant's answer) through the full cognitive pipeline |
 | `PreCompact` | Makes everything captured so far durable before Claude Code compacts a long session |
-| `SessionStart` | Injects your user profile (who you are, and the preferences you stated yourself) and always-scoped memories at session start, resume, and right after context compaction |
+| `SessionStart` | Injects your user profile (who you are, and the preferences you stated yourself) and always-scoped memories at session start, resume, and right after context compaction. After a compaction also what you said earlier in that conversation and still holds, up to 40 entries, rules first |
 
 Why hooks beat MCP for memory:
 

@@ -1232,6 +1232,39 @@ fn utc_date(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Store one memory in the cloud. A reminder that is closed here is closed
+/// there too, or it would come up again.
+#[cfg(feature = "local")]
+async fn push_memory(
+    client: &cloud_client::CloudClient,
+    args: serde_json::Value,
+    reminder_state: Option<&str>,
+) -> Result<(), String> {
+    let call = async |name: &str, args| {
+        let answer = client.call_tool(name, args).await?;
+        let text = answer.content.into_iter().next().map(|c| c.text);
+        let text = text.unwrap_or_default();
+        if answer.is_error {
+            return Err(text);
+        }
+        Ok(text)
+    };
+    let stored = call("store_memory", args).await?;
+    let Some(state @ ("done" | "cancelled")) = reminder_state else {
+        return Ok(());
+    };
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap_or_default();
+    let id = stored["memory_id"]
+        .as_str()
+        .ok_or("the cloud did not name the reminder it stored")?;
+    call(
+        "update_reminder",
+        serde_json::json!({ "id": id, "state": state }),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Push every memory in the local database up to MenteDB Cloud, so a user
 /// who started local and later logs in keeps their history. Idempotent via
 /// a ledger of already-pushed memory IDs.
@@ -1291,13 +1324,18 @@ async fn run_sync(data_dir: &std::path::Path) -> anyhow::Result<()> {
             .unwrap_or_default();
         tags.push("synced-from-local".to_string());
 
-        let args = serde_json::json!({
+        let mut args = serde_json::json!({
             "content": content,
             "memory_type": m.get("memory_type").and_then(|v| v.as_str()).unwrap_or("episodic"),
             "tags": tags,
         });
-        match client.call_tool("store_memory", args).await {
-            Ok(_) => {
+        for field in ["date", "situations", "said_by", "status", "remind"] {
+            if let Some(value) = m.get(field).filter(|v| !v.is_null()) {
+                args[field] = value.clone();
+            }
+        }
+        match push_memory(&client, args, m["reminder_state"].as_str()).await {
+            Ok(()) => {
                 pushed.insert(id);
                 sent += 1;
                 if sent.is_multiple_of(25) {

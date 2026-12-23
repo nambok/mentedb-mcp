@@ -711,3 +711,137 @@ fn a_suggestion_replaces_nothing_and_says_whose_word_it_is() {
     assert_eq!(earlier["content"], marta);
     assert_eq!(earlier["until"], day.as_str());
 }
+
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+/// A cloud that refuses to store "Refused", answers the rest, and keeps what
+/// it was asked: (tool, arguments).
+fn cloud_that_refuses() -> (u16, Calls) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = reader.read_exact(&mut body);
+            let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let refused = req["arguments"]["content"] == "Refused";
+            let name = req["name"].as_str().unwrap_or_default().to_string();
+            log.lock().unwrap().push((name, req["arguments"].clone()));
+            let text = json!({ "stored": true, "memory_id": "cloud-id" }).to_string();
+            let answer =
+                json!({ "content": [{ "type": "text", "text": text }], "is_error": refused });
+            let answer = answer.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len(),
+            );
+        }
+    });
+    (port, seen)
+}
+
+#[test]
+fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
+    let mut p = McpProcess::spawn("sync");
+    p.initialize();
+    p.call_tool(
+        "store_memory",
+        json!({ "content": "Refused", "memory_type": "semantic" }),
+    );
+    p.call_tool(
+        "store_memory",
+        json!({
+            "content": "A standing desk was suggested", "memory_type": "semantic",
+            "said_by": "assistant", "status": "suggested",
+        }),
+    );
+    for (content, when) in [
+        ("Rotate the key", "2.4 is out"),
+        ("Water the plants", "back home"),
+    ] {
+        p.call_tool(
+            "store_memory",
+            json!({
+                "content": content, "memory_type": "semantic",
+                "remind": { "when": when, "moments": [format!("so, {when} at last")] },
+            }),
+        );
+    }
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    let plants = list["reminders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["content"] == "Water the plants")
+        .unwrap()["id"]
+        .clone();
+    p.call_tool("update_reminder", json!({ "id": plants, "state": "done" }));
+
+    let (port, seen) = cloud_that_refuses();
+    let sync = || {
+        let out = Command::new(binary_path())
+            .args([
+                "--data-dir",
+                p.data_dir.to_str().unwrap(),
+                "sync",
+                "--to-cloud",
+            ])
+            .env("HOME", &p.data_dir)
+            .env("USERPROFILE", &p.data_dir)
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+            .env("MENTEDB_API_KEY", "test-key")
+            .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::mem::take(&mut *seen.lock().unwrap())
+    };
+    let calls = sync();
+    let sent = |content: &str| {
+        let found = calls.iter().find(|(_, a)| a["content"] == content);
+        found
+            .unwrap_or_else(|| panic!("{content} not in {calls:?}"))
+            .1
+            .clone()
+    };
+    let desk = sent("A standing desk was suggested");
+    assert_eq!(
+        (&desk["said_by"], &desk["status"]),
+        (&json!("assistant"), &json!("suggested"))
+    );
+    assert!(desk["date"].as_str().unwrap().ends_with('Z'), "{desk}");
+    let key = sent("Rotate the key");
+    assert_eq!(key["remind"]["when"], "2.4 is out");
+    assert_eq!(key["remind"]["moments"], json!(["so, 2.4 is out at last"]));
+    // The one that is done is closed there too, and only that one.
+    let updates: Vec<&Value> = calls
+        .iter()
+        .filter(|(tool, _)| tool == "update_reminder")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(updates, [&json!({ "id": "cloud-id", "state": "done" })]);
+
+    // Only what was refused is sent again.
+    let again = sync();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].1["content"], "Refused");
+}

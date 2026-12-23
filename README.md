@@ -117,7 +117,7 @@ The `update` command shows you the exact instructions that will be written and a
 | `status` | Print a health summary from local state: auth, daemon, cloud reachability, retry spool, last sync (exits 1 when unhealthy) |
 | `doctor` | Diagnose the full memory pipeline (credentials, hooks, capture, spool) |
 | `accounts` | Manage named accounts: `add`, `list`, `use`, `remove` |
-| `sync` | Push memories from the local database up to MenteDB Cloud |
+| `sync` | Push memories from the local database up to MenteDB Cloud, with their dates and reminders. Facts that were replaced stay behind |
 | `hook <event>` | Process a lifecycle hook: user-prompt, stop, session-start, post-tool-use, pre-tool-use, pre-compact |
 | `daemon` | Run the local hook daemon (started automatically by hooks when needed) |
 

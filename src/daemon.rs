@@ -722,25 +722,51 @@ fn record_outcome(
 }
 
 /// Dump every memory for `mentedb-mcp sync` (local to cloud migration).
+/// What another store needs to hold `n` as this one does.
+fn export_item(n: &mentedb_core::MemoryNode) -> serde_json::Value {
+    use mentedb_core::intention::time_text;
+    let origin = n.provenance.as_ref();
+    let mut item = json!({
+        "id": n.id.to_string(),
+        "content": n.content,
+        "memory_type": memory_type_str(&n.memory_type),
+        "tags": n.tags,
+        "created_at": n.created_at,
+        "date": time_text(n.effective_time()),
+        "situations": n.situations,
+        "said_by": origin.and_then(|p| p.said_by.as_ref()).map(|s| s.as_str()),
+        "status": origin.and_then(|p| p.status.as_ref()).map(|s| s.as_str()),
+    });
+    if let Some(i) = &n.intention {
+        item["remind"] = json!({
+            "when": i.when,
+            "due": i.due.map(time_text),
+            "expires": i.expires.map(time_text),
+            "moments": n.situations,
+        });
+        item["reminder_state"] = json!(i.state.as_str());
+    }
+    item
+}
+
+/// Every memory that holds today. One that was replaced is left out: sent on
+/// its own it would read as current again.
 async fn export(
     State(state): State<DaemonState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let server = state.server(&headers)?;
     let db = server.db_ref();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
     let memories: Vec<serde_json::Value> = db
         .memory_ids()
         .into_iter()
         .filter_map(|id| db.get_memory(id).ok())
-        .map(|n| {
-            json!({
-                "id": n.id.to_string(),
-                "content": n.content,
-                "memory_type": memory_type_str(&n.memory_type),
-                "tags": n.tags,
-                "created_at": n.created_at,
-            })
-        })
+        .filter(|n| db.is_active_at(n, now))
+        .map(|n| export_item(&n))
         .collect();
     Ok(Json(json!({ "memories": memories })))
 }

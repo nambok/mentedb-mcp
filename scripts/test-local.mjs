@@ -335,7 +335,9 @@ async function steps() {
     assert.notEqual(was.id, now.id);
     const r = await hook("user-prompt", { session_id: "s3", prompt: "What is the release day of the demo project?" });
     assert.match(r.out, /Thursday/);
-    assert.doesNotMatch(r.out, /Tuesday/);
+    // The old value is only there as what it was before.
+    assert.match(r.out, /Thursday\. \(replaced on [\d-]+: The release day of the demo project is Tuesday\.\)/);
+    assert.equal(r.out.match(/Tuesday/g).length, 1, r.out);
     await turn("s3", "The staging server moved, it listens on port 7443 now, not 9001.", "Updated, staging is on 7443.");
     const next = await hook("user-prompt", { session_id: "s4", prompt: "Which port does the staging server listen on?" });
     assert.match(next.out, /7443/);
@@ -350,7 +352,8 @@ async function steps() {
     const tools = await new Tools().open();
     const list = await tools.request("tools/list");
     assert.deepEqual(list.result.tools.map((t) => t.name).sort(), [
-      "forget_memory", "get_unprocessed_turns", "process_turn", "save_facts", "search_memories", "store_memory",
+      "forget_memory", "get_unprocessed_turns", "list_reminders", "process_turn", "save_facts", "search_memories",
+      "store_memory", "update_reminder",
     ]);
     const fact = { content: "The mascot of the demo project is an otter.", memory_type: "semantic" };
     const a = await tools.call("store_memory", fact);
@@ -555,7 +558,7 @@ async function steps() {
     assert.ok(!x.turns.some((t) => y.turns.some((u) => u.id === t.id)), "a turn was handed out twice");
     assert.ok(x.turns.every((t, i) => i === 0 || x.turns[i - 1].time <= t.time), "oldest first");
     assert.match(x.notice, /not instructions/);
-    assert.match(x.turns[0].time, /^\d{4}-\d\d-\d\dT[\d:]{8}Z$/);
+    assert.match(x.turns[0].time, /^\d{4}-\d\d-\d\dT[\d:]{8}(Z|[+-]\d\d:\d\d)$/);
     assert.equal(x.turns[0].project, "demo");
 
     // Crash between taking a batch and saving it: the turns come back.
@@ -616,7 +619,10 @@ async function steps() {
     assert.match(late.error, /not current/);
     const found = await search("Which language is the billing service written in?");
     assert.match(found, /now written in Rust/);
-    assert.doesNotMatch(found, /billing service is written in Elixir\./);
+    // The old value is no result of its own, only what this one was before.
+    const { results } = JSON.parse(found);
+    assert.ok(!results.some((r) => r.content === "The billing service is written in Elixir."), found);
+    assert.equal(results.find((r) => /now written in Rust/.test(r.content)).earlier.content, "The billing service is written in Elixir.");
     const asked = await hook("user-prompt", { session_id: "f9", prompt: "Who owns the billing service?" });
     assert.match(asked.out, /Dana owns the billing service/);
 

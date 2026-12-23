@@ -288,6 +288,7 @@ const DATABASE_FILES: &[&str] = &[
     "hook_dedup",
     "hook_dedup.lock",
     "hook_sessions",
+    "hook_sessions.lock",
     "hooks_version",
     "indexes",
     "local",

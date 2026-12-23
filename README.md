@@ -74,6 +74,8 @@ Keep every memory on your own computer, with no account and no API key. In Claud
 /plugin install mentedb-local@mentedb
 ```
 
+The plugin uses the Claude account you are already signed in to, on a Claude plan or an API key. A small Claude helper turns your saved conversations into facts, rules and reminders in the background of your session. It is on by default, counts toward your normal Claude usage, and can be turned off in the plugin's settings.
+
 For any other tool, run setup with its name:
 
 ```bash

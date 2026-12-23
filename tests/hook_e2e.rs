@@ -607,6 +607,36 @@ fn a_prompt_prints_the_project_of_a_memory() {
     assert!(out.contains("cut on Friday [webshop, "), "got: {out}");
 }
 
+/// Another database writes its own profile, so `sync` must not send this one
+/// along as if it were a pinned rule.
+#[test]
+fn an_export_leaves_the_profile_out() {
+    let _serial = serial();
+    use mentedb::prelude::*;
+    use mentedb_core::types::{AgentId, UserId};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let db = mentedb::MenteDb::open(dir.path()).unwrap();
+        db.store_user_profile("The user runs a bakery.", UserId::nil(), AgentId::nil())
+            .unwrap();
+        db.store(MemoryNode::new(
+            AgentId::nil(),
+            MemoryType::Semantic,
+            "The oven was replaced in May.".to_string(),
+            Vec::new(),
+        ))
+        .unwrap();
+        db.close().unwrap();
+    }
+    let _guard = spawn_daemon(dir.path());
+    let info = wait_for_daemon(dir.path(), Duration::from_secs(300));
+    let (code, body) = daemon_post(&info, "/v1/export", &serde_json::json!({}));
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("The oven was replaced"), "{body}");
+    assert!(!body.contains("bakery"), "{body}");
+}
+
 #[test]
 fn pre_tool_use_is_silent_with_no_rules_and_tolerates_garbage() {
     let _serial = serial();

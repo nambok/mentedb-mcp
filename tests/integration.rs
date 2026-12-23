@@ -547,6 +547,56 @@ fn a_reminder_is_saved_from_a_turn_and_closed_by_a_later_one() {
     assert_eq!(closed["reminders"][0]["reminder"]["state"], "done");
 }
 
+/// Who the user is, and apart from that only what they said they prefer.
+#[test]
+fn a_profile_is_written_once_from_facts_and_names_its_sources() {
+    let mut mcp = McpProcess::spawn("profile");
+    mcp.initialize();
+    let store = |mcp: &mut McpProcess, text: &str| {
+        let args = json!({ "content": text, "memory_type": "semantic" });
+        answer(&mcp.call_tool("store_memory", args))["id"].clone()
+    };
+    let turns = |mcp: &mut McpProcess| answer(&mcp.call_tool("get_unprocessed_turns", json!({})));
+    for text in [
+        "The user runs a bakery in Ghent.",
+        "The oven was replaced in May.",
+        "The user stayed at a hotel in Lyon.",
+        "The shop closes at six.",
+    ] {
+        store(&mut mcp, text);
+    }
+    assert!(
+        turns(&mut mcp).get("profile_facts").is_none(),
+        "too little to go by"
+    );
+    let said = store(&mut mcp, "The user said they prefer orders by mail.");
+    let got = turns(&mut mcp);
+    assert_eq!(got["profile_facts"].as_array().unwrap().len(), 5, "{got}");
+
+    let args = json!({ "profile": {
+        "about": "The user runs a bakery in Ghent.",
+        "said": [
+            { "text": "prefers orders by mail", "from": [said] },
+            { "text": "prefers hotels", "from": ["00000000-0000-0000-0000-000000000001"] },
+        ],
+    }});
+    assert!(answer(&mcp.call_tool("save_facts", args))["facts"].is_array());
+    // It is good for a day, whatever a later batch sends.
+    assert!(turns(&mut mcp).get("profile_facts").is_none());
+    let args = json!({ "profile": { "about": "Someone else." } });
+    mcp.call_tool("save_facts", args);
+
+    let printed = hook(&mcp, "session-start", json!({ "source": "startup" }));
+    assert!(
+        printed.contains(
+            "## User profile\nThe user runs a bakery in Ghent.\n\nThe user said:\n- prefers orders by mail"
+        ),
+        "{printed}"
+    );
+    assert!(!printed.contains("hotel"), "{printed}");
+    assert_eq!(printed.matches("runs a bakery").count(), 1, "{printed}");
+}
+
 /// Run a hook against the database of `mcp` and return what it printed.
 fn hook(mcp: &McpProcess, event: &str, mut payload: Value) -> String {
     payload["session_id"] = json!("s1");

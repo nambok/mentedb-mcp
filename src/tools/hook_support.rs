@@ -70,6 +70,8 @@ impl MenteDbServer {
             .into_iter()
             .map(|sm| sm.memory)
             .filter(|m| m.tags.iter().any(|t| t == "scope:always"))
+            // Shown above the rules, not as one of them.
+            .filter(|m| !m.tags.iter().any(|t| t == USER_PROFILE))
             .collect();
 
         // A configured model does this in the background; then nobody is asked.

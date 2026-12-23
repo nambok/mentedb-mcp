@@ -766,6 +766,8 @@ async fn export(
         .into_iter()
         .filter_map(|id| db.get_memory(id).ok())
         .filter(|n| db.is_active_at(n, now))
+        // Another database writes its own from the facts.
+        .filter(|n| !n.tags.iter().any(|t| t == crate::tools::USER_PROFILE))
         .map(|n| export_item(&n))
         .collect();
     Ok(Json(json!({ "memories": memories })))

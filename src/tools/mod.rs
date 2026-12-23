@@ -358,6 +358,9 @@ pub(crate) fn memory_node_to_json(mem: &MemoryNode) -> serde_json::Value {
     })
 }
 
+/// Tag of the one memory that holds the user's profile.
+pub(crate) const USER_PROFILE: &str = "user_profile";
+
 /// The project a memory belongs to, from its `scope:project:` tag.
 pub(crate) fn project_of(node: &MemoryNode) -> Option<&str> {
     node.tags

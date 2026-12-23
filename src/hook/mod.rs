@@ -1384,7 +1384,7 @@ fn note_suffix(m: &serde_json::Value) -> String {
     }
     let earlier = m.get("earlier").unwrap_or(&serde_json::Value::Null);
     if let (Some(was), Some(until)) = (text(earlier, "content"), text(earlier, "until")) {
-        out += &format!(" (until {until} it was: {was})");
+        out += &format!(" (replaced on {until}: {was})");
     }
     out
 }
@@ -1676,7 +1676,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "- [semantic] The dentist is Dr. Kim (until 2026-10-14 it was: The dentist is Dr. Alvarez) [2026-10-14, relevant, 0.83]",
+                "- [semantic] The dentist is Dr. Kim (replaced on 2026-10-14: The dentist is Dr. Alvarez) [2026-10-14, relevant, 0.83]",
                 "- [semantic] A standing desk was suggested (said by the assistant) [2026-09-01]",
                 "- [semantic] Tea at four [2026-02-02]",
             ]

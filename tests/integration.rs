@@ -582,10 +582,7 @@ fn a_finished_job_is_saved_as_a_skill() {
         json!({ "skills": [skill(json!(["rel push <service>"]), None)], "processed_turn_ids": all }),
     );
     assert_eq!(one["result"]["isError"], true, "one step is no job: {one}");
-    let steps = json!([
-        "rel tag <service> (a push without it is refused)",
-        "rel push <service>"
-    ]);
+    let steps = json!([{ "command": "rel tag <service>", "why": "a push without it is refused" }, "rel push <service>"]);
     let saved = answer(&p.call_tool(
         "save_facts",
         json!({ "skills": [skill(steps, None)], "processed_turn_ids": all }),

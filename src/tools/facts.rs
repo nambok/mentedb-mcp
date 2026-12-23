@@ -43,6 +43,8 @@ const MAX_SKILL_BYTES: usize = 6_000;
 const MAX_SKILL_STEPS: usize = 40;
 /// Known skills handed out with a batch of turns that hold commands.
 const MAX_KNOWN_SKILLS: usize = 30;
+/// How many of them come with their steps: those most like what was run.
+const MAX_WHOLE_SKILLS: usize = 3;
 const MAX_LABELS: usize = 16;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_IDS: usize = 200;
@@ -130,19 +132,35 @@ pub struct FactInput {
     pub remind: Option<Remind>,
 }
 
-/// A text, also when a model wrote it as a list of texts.
-fn one_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Written {
-        One(String),
-        Many(Vec<String>),
+/// The words of a value, however a model arranged them: a text, a list of
+/// texts, or a step split into its command and the reason for it.
+fn words(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    let join = |values: Vec<&Value>, with: &str| {
+        let texts = values.into_iter().map(words).filter(|t| !t.is_empty());
+        texts.collect::<Vec<_>>().join(with)
+    };
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => join(items.iter().collect(), "; "),
+        Value::Object(parts) => {
+            let mut parts: Vec<_> = parts.iter().collect();
+            parts.sort_by_key(|(name, _)| !matches!(name.as_str(), "command" | "cmd" | "step"));
+            join(parts.into_iter().map(|(_, v)| v).collect(), ", ")
+        }
+        other => other.to_string(),
     }
-    Ok(match Option::<Written>::deserialize(from)? {
-        Some(Written::One(text)) => Some(text),
-        Some(Written::Many(texts)) => Some(texts.join("; ")),
-        None => None,
-    })
+}
+
+fn one_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    let text = words(&serde_json::Value::deserialize(from)?);
+    Ok(Some(text).filter(|t| !t.is_empty()))
+}
+
+fn many_texts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    let items = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(items.iter().map(words).collect())
 }
 
 /// How a whole job is done, for the next time.
@@ -158,6 +176,7 @@ pub struct SkillInput {
     #[schemars(
         description = "The steps in order, one command each, exact as it worked, with placeholders for what changes, and where it matters why or what must be seen before going on"
     )]
+    #[serde(deserialize_with = "many_texts")]
     pub steps: Vec<String>,
     #[schemars(description = "Requests that sound alike but need only a part or something else")]
     #[serde(default, deserialize_with = "one_text")]
@@ -404,6 +423,13 @@ fn commands(turn: &MemoryNode) -> Option<&str> {
     }
 }
 
+/// How a command starts, its first two words: "$ rel push billing" is a "rel push".
+fn started(line: &str) -> Option<&str> {
+    let command = line.strip_prefix("$ ")?;
+    let end = command.match_indices(' ').nth(1).map(|(at, _)| at);
+    Some(&command[..end.unwrap_or(command.len())])
+}
+
 /// The conversation a turn belongs to, and its place there.
 fn place(turn: &MemoryNode) -> Option<(&str, u64)> {
     let p = turn.provenance.as_ref()?;
@@ -587,23 +613,36 @@ impl MenteDbServer {
         }
     }
 
-    /// The jobs whose steps are saved, newest first: what each is for.
-    fn known_skills(&self) -> Vec<serde_json::Value> {
+    /// The jobs whose steps are saved, those most like what was `ran` first and
+    /// with their steps, the others with what they are for.
+    fn known_skills(&self, ran: &[&str]) -> Vec<serde_json::Value> {
         let mut known = self
             .db
             .list_memories_page(Some(SKILL), None, false, now_us(), 0, usize::MAX)
             .memories;
         known.retain(|m| self.is_current(m));
-        known.sort_by_key(|m| std::cmp::Reverse(m.created_at));
+        let started: HashSet<&str> = ran
+            .iter()
+            .flat_map(|text| text.lines())
+            .filter_map(started)
+            .collect();
+        let alike = |m: &MemoryNode| started.iter().filter(|c| m.content.contains(**c)).count();
+        known.sort_by_cached_key(|m| std::cmp::Reverse((alike(m), m.created_at)));
         known
             .iter()
             .take(MAX_KNOWN_SKILLS)
-            .map(|m| {
-                json!({
+            .enumerate()
+            .map(|(i, m)| {
+                let mut skill = json!({
                     "id": m.id.to_string(),
                     "project": super::project_of(m),
-                    "goal": m.content.lines().next().unwrap_or_default(),
-                })
+                });
+                if i < MAX_WHOLE_SKILLS && alike(m) > 0 {
+                    skill["text"] = json!(m.content);
+                } else {
+                    skill["goal"] = json!(m.content.lines().next().unwrap_or_default());
+                }
+                skill
             })
             .collect()
     }
@@ -1277,7 +1316,8 @@ impl MenteDbServer {
             }
         }
         let before = self.said_before(&batch);
-        let ran = batch.iter().any(|m| commands(m).is_some());
+        let ran: Vec<&str> = batch.iter().filter_map(commands).collect();
+        let known_skills = (!ran.is_empty()).then(|| self.known_skills(&ran));
         let mut talks: Vec<&str> = Vec::new();
         let batch: Vec<serde_json::Value> = batch
             .iter()
@@ -1313,8 +1353,8 @@ impl MenteDbServer {
             "rules_without_situations": self.rules_without_situations(),
             "open_reminders": self.open_reminders(),
         });
-        if ran {
-            result["known_skills"] = json!(self.known_skills());
+        if let Some(known) = known_skills {
+            result["known_skills"] = json!(known);
         }
         let facts = self.profile_facts();
         if !facts.is_empty() {

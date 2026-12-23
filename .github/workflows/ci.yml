@@ -95,9 +95,27 @@ jobs:
             Windows) choco install protoc -y ;;
           esac
       - run: cargo build --profile e2e
+      # Linux downloads the embedding model on every run, which tests the
+      # download, and keeps a copy. The other two start from that copy, so a
+      # bad route from one of them to the model's host fails no change.
+      - uses: actions/cache/restore@v6
+        if: runner.os != 'Linux'
+        with:
+          path: model-cache
+          key: embedding-model-${{ hashFiles('src/model.rs') }}
+          restore-keys: embedding-model-
+          enableCrossOsArchive: true
       # The whole life of a local install in a clean home, with the real
       # embedding model. Needs no API key.
       - run: node scripts/test-local.mjs target/e2e/mentedb-mcp
+        env:
+          MODEL_CACHE: ${{ github.workspace }}/model-cache
+      - uses: actions/cache/save@v6
+        if: runner.os == 'Linux'
+        with:
+          path: model-cache
+          key: embedding-model-${{ hashFiles('src/model.rs') }}
+          enableCrossOsArchive: true
 
   fmt:
     name: Format

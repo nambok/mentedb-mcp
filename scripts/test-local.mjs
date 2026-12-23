@@ -91,8 +91,18 @@ function start(program, args, { input = "", extra = {}, shell = false } = {}) {
     let err = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, out, err, ms: Date.now() - began }));
+    let exited;
+    const limit = setTimeout(() => {
+      const why = exited === undefined ? "did not finish" : `exited with ${exited}, but its output stayed open`;
+      child.kill("SIGKILL");
+      reject(new Error(`${args.join(" ")}: ${why}\n${out}${err}`));
+    }, 120000);
+    child.on("exit", (code) => (exited = code));
+    child.on("error", (e) => (clearTimeout(limit), reject(e)));
+    child.on("close", (code) => {
+      clearTimeout(limit);
+      resolve({ code, out, err, ms: Date.now() - began });
+    });
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
@@ -218,7 +228,13 @@ class Tools {
   }
   close() {
     this.child.stdin.end();
-    return new Promise((r) => this.child.on("close", r));
+    return new Promise((resolve, reject) => {
+      const limit = setTimeout(() => {
+        this.child.kill("SIGKILL");
+        reject(new Error("a tool session did not close"));
+      }, 60000);
+      this.child.on("close", (code) => (clearTimeout(limit), resolve(code)));
+    });
   }
 }
 

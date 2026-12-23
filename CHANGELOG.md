@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.53](https://github.com/nambok/mentedb-mcp/compare/v0.5.52...v0.5.53) - 2026-12-23
+
+### Added
+
+- finished jobs are told apart better and found by the way people type ([#308](https://github.com/nambok/mentedb-mcp/pull/308))
+- learn how whole jobs are done and bring the steps back for the next one ([#306](https://github.com/nambok/mentedb-mcp/pull/306))
+
+### Other
+
+- use engine 0.50.2 ([#307](https://github.com/nambok/mentedb-mcp/pull/307))
+- local plugin uses 0.5.52 ([#304](https://github.com/nambok/mentedb-mcp/pull/304))
+
 ## [0.5.52](https://github.com/nambok/mentedb-mcp/compare/v0.5.51...v0.5.52) - 2026-12-23
 
 ### Added

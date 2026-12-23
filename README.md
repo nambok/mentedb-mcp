@@ -40,7 +40,7 @@ This writes six hooks into `~/.claude/settings.json` (and every other Claude Cod
 
 | Hook | What it does |
 |------|-------------|
-| `UserPromptSubmit` | Recalls context for your prompt and injects it before the model responds |
+| `UserPromptSubmit` | Recalls context for your prompt and injects it before the model responds. Each line says the project the memory is from (if it has one), its day, and why it was chosen |
 | `PostToolUse` | Captures significant actions (file edits, non-trivial commands) as they happen, so a long agentic session never loses work if it is interrupted |
 | `PreToolUse` | Before each shell command, sends the command text to MenteDB, with the passwords, keys and tokens it recognises removed, and injects the stored rules that bear on it, matched by meaning rather than a fixed list of actions, so commit style and PR format preferences apply at the moment they matter. It never approves or blocks a command, gives up after 1.5 seconds, and prints nothing on failure |
 | `Stop` | Stores the completed turn (your prompt plus the assistant's answer) through the full cognitive pipeline |

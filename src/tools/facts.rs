@@ -944,7 +944,7 @@ impl MenteDbServer {
                 batch.push(json!({
                     "id": m.id.to_string(),
                     "time": super::reminders::time_here(m.created_at),
-                    "project": project_tag(&m).map(|t| &t["scope:project:".len()..]),
+                    "project": super::project_of(&m),
                     "shortened": text.len() < m.content.len(),
                     "text": text,
                 }));

@@ -563,6 +563,50 @@ fn pre_tool_use_injects_action_rules_before_commit() {
     assert!(out.trim().is_empty(), "non-Bash tools are ignored: {out}");
 }
 
+/// Two projects can say the same thing with another value: the printed line
+/// has to say which project each one is from.
+#[test]
+fn a_prompt_prints_the_project_of_a_memory() {
+    let _serial = serial();
+    use mentedb::prelude::*;
+    use mentedb_core::types::AgentId;
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut db = mentedb::MenteDb::open(dir.path()).unwrap();
+        db.set_embedder(Box::new(mentedb_embedding::HashEmbeddingProvider::new(128)));
+        for (content, project) in [
+            ("Releases of the kiosk are cut on Tuesday", "portal"),
+            ("Releases of the kiosk are cut on Friday", "webshop"),
+        ] {
+            let emb = db.embed_text(content).ok().flatten().unwrap_or_default();
+            let mut node = MemoryNode::new(
+                AgentId::nil(),
+                MemoryType::Semantic,
+                content.to_string(),
+                emb,
+            );
+            node.tags.push(format!("scope:project:{project}"));
+            db.store(node).unwrap();
+        }
+        db.close().unwrap();
+    }
+    let _guard = spawn_daemon(dir.path());
+    wait_for_daemon(dir.path(), Duration::from_secs(300));
+
+    let out = run_hook(
+        dir.path(),
+        "user-prompt",
+        &serde_json::json!({
+            "session_id": "sess-project",
+            "prompt": "when are releases of the kiosk cut",
+            "hook_event_name": "UserPromptSubmit",
+        }),
+    );
+    assert!(out.contains("cut on Tuesday [portal, "), "got: {out}");
+    assert!(out.contains("cut on Friday [webshop, "), "got: {out}");
+}
+
 #[test]
 fn pre_tool_use_is_silent_with_no_rules_and_tolerates_garbage() {
     let _serial = serial();

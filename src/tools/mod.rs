@@ -358,10 +358,22 @@ pub(crate) fn memory_node_to_json(mem: &MemoryNode) -> serde_json::Value {
     })
 }
 
-/// What a reader needs to weigh a memory: the day it is from, a note when it is
-/// not the user's own word, and for a reminder what it is for.
+/// The project a memory belongs to, from its `scope:project:` tag.
+pub(crate) fn project_of(node: &MemoryNode) -> Option<&str> {
+    node.tags
+        .iter()
+        .find_map(|t| t.strip_prefix("scope:project:"))
+        .filter(|p| !p.is_empty())
+}
+
+/// What a reader needs to weigh a memory: the day it is from, the project it
+/// belongs to (two projects can say the same thing with another value), a note
+/// when it is not the user's own word, and for a reminder what it is for.
 pub(crate) fn add_when_and_who(node: &MemoryNode, item: &mut serde_json::Value) {
     item["date"] = json!(node.date());
+    if let Some(project) = project_of(node) {
+        item["project"] = json!(project);
+    }
     if let Some(note) = node.origin_note() {
         item["note"] = json!(note);
     }

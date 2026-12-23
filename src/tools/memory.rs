@@ -175,7 +175,15 @@ impl MenteDbServer {
         let db = &*self.db;
         // Fetch extra candidates when filtering by type since some will be excluded
         let fetch_k = if type_filter.is_some() { k * 3 } else { k };
-        match db.recall_similar(&embedding, fetch_k) {
+        match db.recall_hybrid_at(
+            &embedding,
+            Some(&req.query),
+            fetch_k,
+            super::hook_support::now_us(),
+            None,
+            None,
+            None,
+        ) {
             Ok(results) => {
                 tracing::info!(query = %req.query, k = k, results = results.len(), "search completed");
                 let mut items: Vec<serde_json::Value> = Vec::new();

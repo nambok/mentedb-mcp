@@ -21,7 +21,15 @@ impl MenteDbServer {
             .map_err(|e| McpError::internal_error(format!("Embedding failed: {e}"), None))?;
 
         let db = &*self.db;
-        match db.recall_similar(&embedding, 50) {
+        match db.recall_hybrid_at(
+            &embedding,
+            Some(&req.query),
+            50,
+            super::hook_support::now_us(),
+            None,
+            None,
+            None,
+        ) {
             Ok(results) => {
                 let scored_memories: Vec<ScoredMemory> = results
                     .iter()

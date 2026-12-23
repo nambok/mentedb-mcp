@@ -167,6 +167,11 @@ fn many_texts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SkillInput {
     #[schemars(
+        description = "The command that brought what was asked for and worked. Leave the job out when there is none: it is not finished. Without this the skill is not saved"
+    )]
+    #[serde(default, deserialize_with = "one_text")]
+    pub delivered_by: Option<String>,
+    #[schemars(
         description = "What the job achieves, starting with a verb, with placeholders like <name> for what changes from time to time"
     )]
     pub goal: String,
@@ -192,7 +197,7 @@ pub struct SkillInput {
     #[serde(default)]
     pub replaces_id: Option<String>,
     #[schemars(
-        description = "3 to 5 messages someone might send who wants this job done, each in other words and for other targets"
+        description = "Up to 6 messages someone might send who wants this job done for another target: two like the request made here, two short and plain, two in other words"
     )]
     #[serde(default)]
     pub situations: Vec<String>,
@@ -1380,6 +1385,7 @@ impl MenteDbServer {
         &self,
         Parameters(mut req): Parameters<SaveFactsRequest>,
     ) -> Result<CallToolResult, McpError> {
+        req.skills.retain(|s| s.delivered_by.is_some());
         for (i, skill) in std::mem::take(&mut req.skills).into_iter().enumerate() {
             match skill.fact() {
                 Ok(fact) => req.facts.push(fact),

@@ -572,7 +572,7 @@ fn a_finished_job_is_saved_as_a_skill() {
     let all: Vec<Value> = turns.iter().map(|t| t["id"].clone()).collect();
     let skill = |steps: Value, replaces: Option<&Value>| {
         json!({
-            "goal": "release the <service> service", "worked_for": "billing", "steps": steps,
+            "delivered_by": "rel push billing", "goal": "release the <service> service", "worked_for": "billing", "steps": steps,
             "check": ["the push succeeds", "the log is clean"], "source_turn_ids": [ran[0]["id"]],
             "replaces_id": replaces, "situations": ["ship the search service", "search is ready to go out"],
         })
@@ -582,6 +582,17 @@ fn a_finished_job_is_saved_as_a_skill() {
         json!({ "skills": [skill(json!(["rel push <service>"]), None)], "processed_turn_ids": all }),
     );
     assert_eq!(one["result"]["isError"], true, "one step is no job: {one}");
+    let mut open = skill(json!(["rel tag <service>", "rel push <service>"]), None);
+    open["delivered_by"] = Value::Null;
+    let none = answer(&p.call_tool(
+        "save_facts",
+        json!({ "skills": [open], "processed_turn_ids": [] }),
+    ));
+    assert_eq!(
+        none["facts"],
+        json!([]),
+        "a job that is not finished: {none}"
+    );
     let steps = json!([{ "command": "rel tag <service>", "why": "a push without it is refused" }, "rel push <service>"]);
     let saved = answer(&p.call_tool(
         "save_facts",

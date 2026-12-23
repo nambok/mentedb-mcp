@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.52](https://github.com/nambok/mentedb-mcp/compare/v0.5.51...v0.5.52) - 2026-12-23
+
+### Added
+
+- similar memories merge in the background once a day, engine 0.50.0 ([#303](https://github.com/nambok/mentedb-mcp/pull/303))
+
+### Fixed
+
+- a stalled model download goes on where it stopped ([#302](https://github.com/nambok/mentedb-mcp/pull/302))
+
+### Other
+
+- a short README, with the reference in its own file ([#301](https://github.com/nambok/mentedb-mcp/pull/301))
+- local plugin uses 0.5.51 ([#299](https://github.com/nambok/mentedb-mcp/pull/299))
+
 ## [0.5.51](https://github.com/nambok/mentedb-mcp/compare/v0.5.50...v0.5.51) - 2026-12-23
 
 ### Added

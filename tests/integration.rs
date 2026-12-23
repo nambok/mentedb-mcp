@@ -486,3 +486,55 @@ fn rules_are_handed_out_until_they_have_situations() {
     assert!(answer(&mcp.call_tool("save_facts", args))["facts"].is_array());
     assert!(waiting(&mut mcp).is_empty());
 }
+
+#[test]
+fn a_suggestion_replaces_nothing_and_says_whose_word_it_is() {
+    let mut mcp = McpProcess::spawn("fact-origin");
+    mcp.initialize();
+    let turn = json!({
+        "user_message": "Our release notes are written by Marta every Friday.",
+        "assistant_response": "You could let the release script write them.",
+        "turn_id": 1,
+    });
+    mcp.call_tool("process_turn", turn);
+    let turns = answer(&mcp.call_tool("get_unprocessed_turns", json!({})))["turns"].clone();
+    let source = turns[0]["id"].as_str().expect("a stored turn").to_string();
+    let day = turns[0]["time"].as_str().unwrap()[..10].to_string();
+    let save = |mcp: &mut McpProcess, text: &str, by: &str, status: &str, old: Option<&str>| {
+        let fact = json!({
+            "content": text, "memory_type": "semantic", "source_turn_ids": [source],
+            "said_by": by, "status": status, "replaces_id": old,
+        });
+        let saved = mcp.call_tool("save_facts", json!({ "facts": [fact] }));
+        answer(&saved)["facts"][0].clone()
+    };
+    let look = |mcp: &mut McpProcess, saved: &Value| {
+        answer(&mcp.call_tool("search_memories", json!({ "query": saved["id"] })))
+    };
+
+    let marta = "Marta writes the release notes";
+    let stated = save(&mut mcp, marta, "user", "stated", None);
+    let old = stated["id"].as_str().unwrap().to_string();
+    let item = look(&mut mcp, &stated);
+    assert_eq!(item["date"], day.as_str(), "the day it was said");
+    assert!(item.get("note").is_none(), "the user said it: {item}");
+
+    let script = "The assistant suggested that the release script writes the notes";
+    let idea = save(&mut mcp, script, "assistant", "suggested", Some(&old));
+    assert!(idea["replaced"].is_null(), "{idea}");
+    assert!(idea["not_replaced"].is_string(), "{idea}");
+    let note = look(&mut mcp, &idea)["note"].clone();
+    assert!(note.as_str().unwrap().contains("assistant"), "{note}");
+
+    let decided = save(
+        &mut mcp,
+        "Jonas writes the release notes",
+        "user",
+        "stated",
+        Some(&old),
+    );
+    assert_eq!(decided["replaced"], old.as_str());
+    let earlier = look(&mut mcp, &decided)["earlier"].clone();
+    assert_eq!(earlier["content"], marta);
+    assert_eq!(earlier["until"], day.as_str());
+}

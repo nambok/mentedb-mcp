@@ -40,6 +40,11 @@ them into short facts in the background of your open session, using the small
 Haiku model. This counts toward your own Claude usage. You can run it yourself
 with `/mentedb-local:organize`, or turn it off in the plugin's settings.
 
+A fact keeps the day it was said and whose word it was. When Claude sees it
+again, the day is behind it, and so is who said it when that was not you, so a
+suggestion does not come back as something you said. When a fact replaced
+another, the line also says what it was before and until when.
+
 ## For organizations
 
 People can install this themselves unless your managed settings limit plugins or

@@ -1336,6 +1336,7 @@ fn provenance_suffix(m: &serde_json::Value) -> String {
     {
         parts.push(project.to_string());
     }
+    parts.extend(day_of(m));
     if let Some(reason) = m.get("reason").and_then(|v| v.as_str())
         && !reason.is_empty()
     {
@@ -1349,6 +1350,43 @@ fn provenance_suffix(m: &serde_json::Value) -> String {
     } else {
         format!(" [{}]", parts.join(", "))
     }
+}
+
+/// The day a memory is from, as 2026-01-31. An older backend sends only the
+/// time it was stored, in microseconds.
+fn day_of(m: &serde_json::Value) -> Option<String> {
+    if let Some(date) = m.get("date").and_then(|v| v.as_str()) {
+        return Some(date.to_string()).filter(|d| !d.is_empty());
+    }
+    let stored = m.get("created_at")?;
+    let us = stored
+        .as_u64()
+        .or_else(|| stored.as_str().and_then(|s| s.parse().ok()))?;
+    Some(crate::utc_date(us / 1_000_000))
+}
+
+/// The day of a rule, for printing behind it.
+fn day_suffix(m: &serde_json::Value) -> String {
+    day_of(m).map(|d| format!(" [{d}]")).unwrap_or_default()
+}
+
+/// Who said it, when that was not the user, and what it was before.
+fn note_suffix(m: &serde_json::Value) -> String {
+    let text = |v: &serde_json::Value, field: &str| {
+        v.get(field)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let mut out = String::new();
+    if let Some(note) = text(m, "note") {
+        out += &format!(" ({note})");
+    }
+    let earlier = m.get("earlier").unwrap_or(&serde_json::Value::Null);
+    if let (Some(was), Some(until)) = (text(earlier, "content"), text(earlier, "until")) {
+        out += &format!(" (until {until} it was: {was})");
+    }
+    out
 }
 
 /// Render backend context JSON ({memories: [...], pain: [...]}) into the text
@@ -1370,9 +1408,10 @@ fn format_context(ctx: &serde_json::Value) -> Option<String> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("memory");
             let line = format!(
-                "- [{}] {}{}\n",
+                "- [{}] {}{}{}\n",
                 mtype.to_lowercase(),
                 content,
+                note_suffix(m),
                 provenance_suffix(m)
             );
             if out.len() + line.len() > CONTEXT_CHAR_BUDGET {
@@ -1612,6 +1651,36 @@ mod tests {
         assert!(text.contains("- [semantic] User prefers Rust [apex, pinned, 0.82]"));
         // Without metadata the line renders exactly as before.
         assert!(text.contains("- [semantic] plain memory\n"));
+    }
+
+    #[test]
+    fn context_lines_say_when_and_who() {
+        let ctx = json!({ "memories": [
+            {
+                "content": "The dentist is Dr. Kim", "memory_type": "semantic",
+                "date": "2026-10-14", "reason": "relevant", "score": 0.83,
+                "earlier": {
+                    "content": "The dentist is Dr. Alvarez",
+                    "date": "2026-04-20", "until": "2026-10-14",
+                },
+            },
+            {
+                "content": "A standing desk was suggested", "memory_type": "semantic",
+                "date": "2026-09-01", "note": "said by the assistant",
+            },
+            // From a backend that sends no date yet.
+            { "content": "Tea at four", "memory_type": "semantic", "created_at": "1770000000000000" },
+        ]});
+        let text = format_context(&ctx).unwrap();
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "- [semantic] The dentist is Dr. Kim (until 2026-10-14 it was: The dentist is Dr. Alvarez) [2026-10-14, relevant, 0.83]",
+                "- [semantic] A standing desk was suggested (said by the assistant) [2026-09-01]",
+                "- [semantic] Tea at four [2026-02-02]",
+            ]
+        );
     }
 
     #[test]

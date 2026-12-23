@@ -156,8 +156,14 @@ impl Backend {
                 .and_then(|r| r.as_array())
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|r| r.get("content").and_then(|c| c.as_str()))
-                        .map(|s| s.to_string())
+                        .filter_map(|r| {
+                            let content = r.get("content").and_then(|c| c.as_str())?;
+                            Some(format!(
+                                "{content}{}{}",
+                                super::note_suffix(r),
+                                super::day_suffix(r)
+                            ))
+                        })
                         .collect()
                 })
                 .unwrap_or_default()

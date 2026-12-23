@@ -79,6 +79,14 @@ pub struct FactInput {
     )]
     pub replaces_id: Option<String>,
     #[schemars(
+        description = "Whose word it is: user (they said it or clearly agreed), assistant (only the assistant said it) or other (someone else's, passed on). Leave out when the turns do not show it"
+    )]
+    pub said_by: Option<String>,
+    #[schemars(
+        description = "How it was meant: stated (said as true, decided or agreed to), planned (for later, or still considered), suggested (proposed, the user has not agreed), quoted (someone else's view, passed on) or rejected (turned down). Leave out when the turns do not show it"
+    )]
+    pub status: Option<String>,
+    #[schemars(
         description = "For a procedural or anti_pattern fact: 3 to 5 messages someone might send at a moment when it matters without thinking of it, each different and in other words than the rule. It then comes up at such moments"
     )]
     #[serde(default)]
@@ -120,6 +128,13 @@ struct PlannedFact {
     entities: Vec<String>,
     sources: Vec<String>,
     replaces: Option<String>,
+    #[serde(default)]
+    said_by: Option<Speaker>,
+    #[serde(default)]
+    status: Option<Status>,
+    /// When the newest of its turns was said.
+    #[serde(default)]
+    said_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -197,10 +212,30 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+/// Who said a fact and how it was meant. A name the engine does not know counts
+/// as not given.
+fn origin_of(fact: &FactInput) -> Provenance {
+    Provenance::new(SourceKind::Derived, AgentId(Uuid::nil())).with_origin(
+        fact.said_by.as_deref().and_then(Speaker::parse),
+        fact.status.as_deref().and_then(Status::parse),
+    )
+}
+
 /// The id of a fact with this text. `round` tells apart a fact that was
-/// replaced and later became true again.
-fn fact_id(content: &str, round: u32) -> MemoryId {
-    let digest = Sha256::digest(format!("fact\0{round}\0{content}").as_bytes());
+/// replaced and later became true again, and `origin` the same words from
+/// someone else or meant otherwise.
+fn fact_id(content: &str, round: u32, origin: &Provenance) -> MemoryId {
+    let mut key = format!("fact\0{round}\0{content}");
+    if !origin.is_settled() {
+        for name in [
+            origin.said_by.as_ref().map(Speaker::as_str),
+            origin.status.as_ref().map(Status::as_str),
+        ] {
+            key.push('\0');
+            key.push_str(name.unwrap_or_default());
+        }
+    }
+    let digest = Sha256::digest(key.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     MemoryId(uuid::Builder::from_custom_bytes(bytes).into_uuid())
@@ -422,11 +457,14 @@ impl MenteDbServer {
                     "too many source_turn_ids (at most {MAX_IDS})"
                 )));
             }
+            let origin = origin_of(fact);
+            let mut said_at = None;
             let mut sources = Vec::new();
             let mut projects = HashSet::new();
             for raw in &fact.source_turn_ids {
                 if let Some(node) = turn(raw).map_err(fail)? {
                     projects.insert(project_tag(&node).cloned());
+                    said_at = said_at.max(Some(node.created_at));
                     sources.push(node.id.to_string());
                 }
             }
@@ -441,11 +479,13 @@ impl MenteDbServer {
             let known = self
                 .near(&self.embed(&content).map_err(fail)?, 10)
                 .into_iter()
-                .find(|(m, _)| !is_raw(m) && m.content.trim() == content)
+                .find(|(m, _)| {
+                    !is_raw(m) && m.content.trim() == content && m.has_origin_of(Some(&origin))
+                })
                 .map(|(m, _)| m.id);
             let id = known.unwrap_or_else(|| {
                 (0..)
-                    .map(|round| fact_id(&content, round))
+                    .map(|round| fact_id(&content, round, &origin))
                     .find(|id| match self.memory(*id) {
                         None => true,
                         // Replaced since. The same batch again changes nothing;
@@ -485,7 +525,18 @@ impl MenteDbServer {
                         "replaces_id {old} is not current, something replaced it already"
                     )));
                 }
-                replaces = Some(old.to_string());
+                // Both stay when this is only a suggestion, a plan or someone
+                // else's view and the other is not.
+                let new = MemoryNode::new(
+                    AgentId(Uuid::nil()),
+                    MemoryType::Semantic,
+                    String::new(),
+                    Vec::new(),
+                )
+                .with_provenance(origin.clone());
+                if new.may_replace(&node) {
+                    replaces = Some(old.to_string());
+                }
             }
 
             let when = situations(&fact.situations);
@@ -500,6 +551,9 @@ impl MenteDbServer {
                 entities,
                 sources,
                 replaces,
+                said_by: origin.said_by,
+                status: origin.status,
+                said_at,
             });
         }
         for rule in req.rule_situations.iter().take(MAX_FACTS) {
@@ -599,6 +653,18 @@ impl MenteDbServer {
             .with_user_id(UserId::nil());
             node.id = id;
             node.created_at = plan.at;
+            // It is as recent as what was said, not as the day it was organized.
+            node.event_time = fact.said_at;
+            let sources: Vec<MemoryId> = fact
+                .sources
+                .iter()
+                .filter_map(|s| memory_id(s).ok())
+                .collect();
+            node.provenance = Some(
+                self.db
+                    .derived_provenance(node.agent_id, &sources)
+                    .with_origin(fact.said_by.clone(), fact.status.clone()),
+            );
             node.tags = fact.tags.clone();
             node.tags
                 .extend(fact.entities.iter().map(|e| format!("entity:{e}")));
@@ -719,6 +785,8 @@ impl MenteDbServer {
                     "id": m.id.to_string(),
                     "content": m.content.chars().take(500).collect::<String>(),
                     "memory_type": format!("{:?}", m.memory_type),
+                    "date": m.date(),
+                    "note": m.origin_note(),
                     "similarity": (sim * 100.0).round() / 100.0,
                 }));
             }
@@ -821,12 +889,19 @@ impl MenteDbServer {
             .facts
             .iter()
             .zip(existing)
-            .map(|(f, existed)| {
-                json!({
+            .zip(&req.facts)
+            .map(|((f, existed), asked)| {
+                let mut saved = json!({
                     "id": f.id,
                     "status": if existed { "already_saved" } else { "saved" },
                     "replaced": f.replaces,
-                })
+                });
+                if f.replaces.is_none() && asked.replaces_id.is_some() {
+                    saved["not_replaced"] = json!(
+                        "a suggestion, a plan or someone else's view replaces nothing firmer"
+                    );
+                }
+                saved
             })
             .collect();
         tracing::info!(
@@ -855,9 +930,23 @@ mod tests {
 
     #[test]
     fn fact_ids_depend_on_text_and_round() {
-        assert_eq!(fact_id("a", 0), fact_id("a", 0));
-        assert_ne!(fact_id("a", 0), fact_id("a", 1));
-        assert_ne!(fact_id("a", 0), fact_id("b", 0));
+        let origin = |by, status| {
+            Provenance::new(SourceKind::Derived, AgentId(Uuid::nil()))
+                .with_origin(Speaker::parse(by), Status::parse(status))
+        };
+        let plain = origin("", "");
+        assert_eq!(fact_id("a", 0, &plain), fact_id("a", 0, &plain));
+        assert_ne!(fact_id("a", 0, &plain), fact_id("a", 1, &plain));
+        assert_ne!(fact_id("a", 0, &plain), fact_id("b", 0, &plain));
+        // What the user stated keeps the id it had before origins existed.
+        assert_eq!(
+            fact_id("a", 0, &origin("user", "stated")),
+            fact_id("a", 0, &plain)
+        );
+        assert_ne!(
+            fact_id("a", 0, &origin("assistant", "suggested")),
+            fact_id("a", 0, &plain)
+        );
     }
 
     #[test]

@@ -38,6 +38,10 @@ impl MenteDbServer {
         let mut node = MemoryNode::new(AgentId(agent_id), memory_type, req.content, embedding);
 
         node.situations = super::facts::situations(&req.situations);
+        node.provenance = Some(Provenance::new(SourceKind::Mcp, node.agent_id).with_origin(
+            req.said_by.as_deref().and_then(Speaker::parse),
+            req.status.as_deref().and_then(Status::parse),
+        ));
 
         let mut tags = req.tags.unwrap_or_default();
         // Scope tag: 'always' memories are surfaced on every process_turn.
@@ -138,16 +142,17 @@ impl MenteDbServer {
         if let Ok(uuid) = Uuid::parse_str(req.query.trim()) {
             let db = &*self.db;
             if let Ok(Some(mem)) = find_memory_by_id(db, uuid) {
+                let mut item = json!({
+                    "id": uuid.to_string(),
+                    "content": mem.memory.content,
+                    "memory_type": format!("{:?}", mem.memory.memory_type),
+                    "tags": mem.memory.tags,
+                    "salience": mem.memory.salience,
+                    "created_at": mem.memory.created_at,
+                });
+                add_history(db, &mem.memory, &mut item);
                 return Ok(CallToolResult::success(vec![ContentBlock::text(
-                    json!({
-                        "id": uuid.to_string(),
-                        "content": mem.memory.content,
-                        "memory_type": format!("{:?}", mem.memory.memory_type),
-                        "tags": mem.memory.tags,
-                        "salience": mem.memory.salience,
-                        "created_at": mem.memory.created_at,
-                    })
-                    .to_string(),
+                    item.to_string(),
                 )]));
             } else {
                 return error_result(&format!("Memory not found: {uuid}"));
@@ -201,14 +206,16 @@ impl MenteDbServer {
                         } else {
                             *score
                         };
-                        items.push(json!({
+                        let mut item = json!({
                             "id": id.to_string(),
                             "score": boosted_score,
                             "content": mem.memory.content,
                             "memory_type": format!("{:?}", mem.memory.memory_type),
                             "tags": mem.memory.tags,
                             "salience": mem.memory.salience,
-                        }));
+                        });
+                        add_history(db, &mem.memory, &mut item);
+                        items.push(item);
                     } else {
                         if type_filter.is_some() {
                             continue;

@@ -44,11 +44,15 @@ impl MenteDbServer {
         json!({
             "memories": memories
                 .iter()
-                .map(|sm| json!({
-                    "content": sm.memory.content,
-                    "memory_type": format!("{:?}", sm.memory.memory_type),
-                    "scope": if sm.memory.tags.iter().any(|t| t == "scope:always") { "always" } else { "contextual" },
-                }))
+                .map(|sm| {
+                    let mut item = json!({
+                        "content": sm.memory.content,
+                        "memory_type": format!("{:?}", sm.memory.memory_type),
+                        "scope": if sm.memory.tags.iter().any(|t| t == "scope:always") { "always" } else { "contextual" },
+                    });
+                    add_history(db, &sm.memory, &mut item);
+                    item
+                })
                 .collect::<Vec<_>>(),
             "pain": pains
                 .iter()

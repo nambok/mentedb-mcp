@@ -25,6 +25,7 @@ use mentedb_consolidation::{ArchivalDecision, FactExtractor, ForgetEngine, Forge
 use mentedb_context::{AssemblyConfig, ContextAssembler, DeltaTracker, OutputFormat, ScoredMemory};
 use mentedb_core::edge::EdgeType;
 use mentedb_core::memory::{AttributeValue, MemoryType};
+use mentedb_core::provenance::{Provenance, SourceKind, Speaker, Status};
 use mentedb_core::types::{AgentId, MemoryId};
 use mentedb_core::{MemoryEdge, MemoryNode};
 use mentedb_embedding::CandleEmbeddingProvider;
@@ -348,7 +349,30 @@ pub(crate) fn memory_node_to_json(mem: &MemoryNode) -> serde_json::Value {
         "salience": mem.salience,
         "confidence": mem.confidence,
         "space_id": mem.space_id.to_string(),
+        "said_by": mem.provenance.as_ref().and_then(|p| p.said_by.as_ref()).map(|s| s.as_str()),
+        "status": mem.provenance.as_ref().and_then(|p| p.status.as_ref()).map(|s| s.as_str()),
     })
+}
+
+/// What a reader needs to weigh a memory: the day it is from, and a note when
+/// it is not the user's own word.
+pub(crate) fn add_when_and_who(node: &MemoryNode, item: &mut serde_json::Value) {
+    item["date"] = json!(node.date());
+    if let Some(note) = node.origin_note() {
+        item["note"] = json!(note);
+    }
+}
+
+/// The same, with the version of the fact this one replaced.
+pub(crate) fn add_history(db: &MenteDb, node: &MemoryNode, item: &mut serde_json::Value) {
+    add_when_and_who(node, item);
+    if let Some(earlier) = db.earlier_version(node.id) {
+        item["earlier"] = json!({
+            "content": earlier.content,
+            "date": earlier.date(),
+            "until": node.date(),
+        });
+    }
 }
 
 /// Retrieve all memories from the database using direct page_map access.
@@ -412,6 +436,9 @@ pub(crate) fn store_extraction_results(
             embedding,
         );
         node.tags = memory.tags.clone();
+        let (said_by, status) = memory.origin();
+        node.provenance =
+            Some(Provenance::new(SourceKind::Chat, node.agent_id).with_origin(said_by, status));
         if contradicts {
             node.tags.push("has_contradiction".to_string());
         }

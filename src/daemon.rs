@@ -537,11 +537,13 @@ async fn action_rules(
     let items: Vec<serde_json::Value> = rules
         .iter()
         .map(|n| {
-            json!({
+            let mut item = json!({
                 "id": n.id.to_string(),
                 "content": n.content,
                 "created_at": n.created_at,
-            })
+            });
+            crate::tools::add_when_and_who(n, &mut item);
+            item
         })
         .collect();
     Ok(Json(json!({ "rules": items })))
@@ -587,7 +589,7 @@ async fn injection_context(
     let memories: Vec<serde_json::Value> = selected
         .iter()
         .map(|c| {
-            json!({
+            let mut item = json!({
                 "id": c.node.id.to_string(),
                 "content": c.node.content,
                 "memory_type": memory_type_str(&c.node.memory_type),
@@ -600,7 +602,9 @@ async fn injection_context(
                     mentedb::injection::SelectionReason::ModeRule => "mode_rule",
                     mentedb::injection::SelectionReason::Situation => "situation",
                 },
-            })
+            });
+            crate::tools::add_history(&db, &c.node, &mut item);
+            item
         })
         .collect();
     Ok(Json(json!({ "memories": memories, "pain": [] })))

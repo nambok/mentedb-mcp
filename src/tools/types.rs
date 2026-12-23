@@ -24,6 +24,14 @@ pub struct StoreMemoryRequest {
     )]
     #[serde(default)]
     pub situations: Vec<String>,
+    #[schemars(
+        description = "Whose word it is: user (they said it or clearly agreed), assistant (only the assistant said it) or other (someone else's, passed on). Leave out when not known"
+    )]
+    pub said_by: Option<String>,
+    #[schemars(
+        description = "How it was meant: stated, planned (for later), suggested (proposed, the user has not agreed), quoted (someone else's view) or rejected (turned down). Leave out when not known"
+    )]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

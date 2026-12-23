@@ -3,7 +3,7 @@ use mentedb::process_turn::{ProcessTurnInput, ProcessTurnResult};
 
 impl MenteDbServer {
     /// Build the final JSON response from a ProcessTurnResult.
-    fn assemble_response(result: &ProcessTurnResult) -> String {
+    fn assemble_response(db: &MenteDb, result: &ProcessTurnResult) -> String {
         const CTX_MAX_CHARS: usize = 300;
         const CTX_MAX_ITEMS: usize = 10;
         // Pinned rules come last in the engine's list. They are always
@@ -30,12 +30,14 @@ impl MenteDbServer {
                     content.clone()
                 };
                 let scope = if pinned(sm) { "always" } else { "contextual" };
-                json!({
+                let mut item = json!({
                     "id": sm.memory.id.to_string(),
                     "content": truncated,
                     "memory_type": format!("{:?}", sm.memory.memory_type),
                     "scope": scope
-                })
+                });
+                add_history(db, &sm.memory, &mut item);
+                item
             })
             .collect();
 
@@ -166,7 +168,7 @@ impl MenteDbServer {
             "process_turn complete (engine)"
         );
 
-        let response = Self::assemble_response(&result);
+        let response = Self::assemble_response(&self.db, &result);
         Ok(CallToolResult::success(vec![ContentBlock::text(response)]))
     }
 }

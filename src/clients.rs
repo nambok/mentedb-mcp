@@ -160,6 +160,8 @@ const CLAUDE_CODE_HOOKS: &[Hook] = &[
         Some("Write|Edit|MultiEdit|NotebookEdit|Bash"),
         None,
     ),
+    // Which attempts failed is part of how a job is done.
+    hook("PostToolUseFailure", "post-tool-use", Some("Bash"), None),
     hook("PreToolUse", "pre-tool-use", Some("Bash"), Some(5)),
     hook("PreCompact", "pre-compact", None, None),
 ];
@@ -1343,7 +1345,7 @@ mod tests {
         let stop = &root["hooks"]["Stop"][0]["hooks"];
         assert_eq!(stop[1]["command"], "other hook stop");
         assert!(command_of(&stop[0]).ends_with("mentedb-mcp --local hook stop"));
-        assert_eq!(root["hooks"].as_object().unwrap().len(), 7);
+        assert_eq!(root["hooks"].as_object().unwrap().len(), 8);
         let mut root = root;
         remove_hooks(&mut root);
         assert_eq!(

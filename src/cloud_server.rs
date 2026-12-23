@@ -40,6 +40,11 @@ pub struct ProcessTurnRequest {
         description = "Originating session id; stored turns are tagged with it so injection recall can exclude the requesting session's own turns."
     )]
     pub session_id: Option<String>,
+    #[schemars(
+        description = "Commands run in this turn, in order. After one that failed, a new line with FAILED: and the error. How a finished job was done is learned from them"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

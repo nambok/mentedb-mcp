@@ -21,7 +21,9 @@ impl MenteDbServer {
             })
             .map(|sm| {
                 let content = &sm.memory.content;
-                let truncated = if content.len() > CTX_MAX_CHARS {
+                // Half of the steps of a job would be worse than none.
+                let whole = sm.memory.tags.iter().any(|t| t == SKILL);
+                let truncated = if content.len() > CTX_MAX_CHARS && !whole {
                     format!(
                         "{}…",
                         &content[..content.floor_char_boundary(CTX_MAX_CHARS)]
@@ -136,6 +138,9 @@ impl MenteDbServer {
             .process_turn(&input, &mut delta_tracker)
             .map_err(|e| McpError::internal_error(format!("process_turn failed: {e}"), None))?;
         drop(delta_tracker);
+        if let Some(said) = result.episodic_id {
+            self.keep_commands(said, &req.commands);
+        }
 
         // LLM enrichment: entity resolution (if LLM configured)
         let conversation = format!(

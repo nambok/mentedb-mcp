@@ -210,34 +210,18 @@ impl Backend {
     }
 
     /// Store a completed turn through the full process_turn pipeline.
-    pub async fn store_turn(
-        &self,
-        user_message: &str,
-        assistant_response: &str,
-        turn_id: u64,
-        project_context: Option<String>,
-        session_id: &str,
-        local_time: Option<&str>,
-    ) -> anyhow::Result<()> {
-        let args = json!({
-            "user_message": user_message,
-            "assistant_response": assistant_response,
-            "turn_id": turn_id,
-            "project_context": project_context,
-            "session_id": session_id,
-            "local_time": local_time,
-        });
+    pub async fn store_turn(&self, turn: serde_json::Value) -> anyhow::Result<()> {
         match self {
             Backend::Cloud(client) => {
                 client
-                    .call_tool("process_turn", args)
+                    .call_tool("process_turn", turn)
                     .await
                     .map_err(|e| anyhow::anyhow!(e))?;
                 Ok(())
             }
             #[cfg(feature = "local")]
             Backend::Local(client) => {
-                client.post("/v1/turn", args).await?;
+                client.post("/v1/turn", turn).await?;
                 Ok(())
             }
         }

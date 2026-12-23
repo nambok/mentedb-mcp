@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.51](https://github.com/nambok/mentedb-mcp/compare/v0.5.50...v0.5.51) - 2026-12-23
+
+### Added
+
+- local memory without an account, a Claude Code plugin for it, and reminders ([#295](https://github.com/nambok/mentedb-mcp/pull/295))
+
+### Other
+
+- What the user said comes back after a compaction ([#297](https://github.com/nambok/mentedb-mcp/pull/297))
+
 ## [0.5.50](https://github.com/nambok/mentedb-mcp/compare/v0.5.49...v0.5.50) - 2026-11-15
 
 ### Other

@@ -547,6 +547,48 @@ fn a_reminder_is_saved_from_a_turn_and_closed_by_a_later_one() {
     assert_eq!(closed["reminders"][0]["reminder"]["state"], "done");
 }
 
+/// "Make it Friday instead" only makes sense after what was said before.
+#[test]
+fn a_turn_comes_with_what_was_said_just_before_it() {
+    let mut p = McpProcess::spawn("said-before");
+    p.initialize();
+    let said = |p: &mut McpProcess, session: &str, n: u64, text: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({ "user_message": text, "assistant_response": format!("Sure, {session}{n}."), "turn_id": n, "session_id": session }),
+        );
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        got["turns"].as_array().unwrap().clone()
+    };
+    said(
+        &mut p,
+        "a",
+        1,
+        "On May 4 2031 remind me to call the plumber.",
+    );
+    said(&mut p, "a", 2, "And how do I bleed a radiator?");
+    said(&mut p, "a", 3, "The kitchen tap drips as well.");
+    let first = said(&mut p, "b", 1, "The garden fence is green.");
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(first.iter().all(|t| t.get("before").is_none()), "{first:?}");
+    assert_eq!(first[0]["conversation"], first[1]["conversation"]);
+
+    // Those before were read already, and only the last two exchanges come.
+    let turns = said(&mut p, "a", 4, "Make it Friday instead.");
+    let before: Vec<&str> = turns[0]["before"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert_eq!(before.len(), 4, "{before:?}");
+    assert!(
+        before[0].contains("radiator") && before[2].contains("tap"),
+        "{before:?}"
+    );
+    assert!(turns[1].get("before").is_none(), "{turns:?}");
+}
+
 /// Who the user is, and apart from that only what they said they prefer.
 #[test]
 fn a_profile_is_written_once_from_facts_and_names_its_sources() {

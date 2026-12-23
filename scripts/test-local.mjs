@@ -292,13 +292,14 @@ async function steps() {
   });
 
   await step("prepare works, also several at once, and changes no settings", async () => {
-    if (process.env.MODEL_CACHE && fs.existsSync(process.env.MODEL_CACHE)) {
+    const cached = process.env.MODEL_CACHE && fs.existsSync(process.env.MODEL_CACHE);
+    if (cached) {
       fs.cpSync(process.env.MODEL_CACHE, path.join(data, "models"), { recursive: true });
     }
     fs.rmSync(path.join(local, "start_error.json"), { force: true });
     hosts.clear();
     const all = await Promise.all([1, 2, 3].map(() => ok(["prepare", "--local"])));
-    if (!process.env.MODEL_CACHE) assert.match(all.map((r) => r.out).join(""), /\d+%/);
+    if (!cached) assert.match(all.map((r) => r.out).join(""), /\d+%/);
     assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), original);
     assert.equal(daemonProcesses(), 1);
     console.log(`     hosts contacted for the model: ${[...hosts].join(", ") || "none, from MODEL_CACHE"}`);

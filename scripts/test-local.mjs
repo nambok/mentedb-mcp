@@ -693,7 +693,7 @@ async function steps() {
   });
 
   await step("doctor and status tell a broken install from a good one", async () => {
-    assert.match((await ok(["doctor", "--local"])).out, /all 6 registered/);
+    assert.match((await ok(["doctor", "--local"])).out, /all 7 registered/);
     await ok(["status"]);
     const broken = async (args, why) => {
       const r = await run(args);

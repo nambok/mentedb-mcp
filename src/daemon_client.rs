@@ -357,7 +357,6 @@ fn spawn_daemon(data_dir: &Path, plain: bool) -> anyhow::Result<Arc<AtomicBool>>
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        keep_std_handles_private();
     }
     let mut child = cmd
         .spawn()
@@ -371,11 +370,13 @@ fn spawn_daemon(data_dir: &Path, plain: bool) -> anyhow::Result<Arc<AtomicBool>>
     Ok(exited)
 }
 
-/// Windows hands every inheritable handle to a child, including the pipe the
-/// client reads this hook's output from. The daemon would hold it open and the
-/// client would wait for the daemon to exit.
+/// Windows hands every inheritable handle to a child, and that child to its own,
+/// including the pipe the client reads our output from. The daemon would hold it
+/// open and the client would wait for the daemon to exit. Called before anything
+/// is started: a child in between passes on handles it does not know of. A child
+/// that is meant to share our output still does, through a copy of its own.
 #[cfg(windows)]
-fn keep_std_handles_private() {
+pub fn keep_std_handles_private() {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,

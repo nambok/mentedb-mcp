@@ -224,6 +224,8 @@ enum AccountsCommand {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    daemon_client::keep_std_handles_private();
     let cli = Cli::parse();
 
     let data_dir = resolve_data_dir(&cli.data_dir);

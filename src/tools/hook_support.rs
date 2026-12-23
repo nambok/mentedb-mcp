@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// Most of what the user said in a session that comes back after a compaction.
+const SAID_MAX: usize = 40;
+
 pub(super) fn now_us() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -63,7 +66,10 @@ impl MenteDbServer {
 
     /// Session-start context: the accumulated user profile plus every
     /// always-scoped memory.
-    pub(crate) fn hook_session_context(&self) -> serde_json::Value {
+    ///
+    /// `compacted` names a session whose conversation was just replaced by a
+    /// summary: what the user said there that still holds comes back with it.
+    pub(crate) fn hook_session_context(&self, compacted: Option<&str>) -> serde_json::Value {
         let db = &*self.db;
         let profile = db.user_profile();
         let always: Vec<MemoryNode> = recall_all_memories(db)
@@ -90,7 +96,55 @@ impl MenteDbServer {
                 .map(|m| json!({ "id": m.id.to_string(), "version": db.version_in_view(m) }))
                 .collect::<Vec<_>>(),
             "waiting_turns": waiting,
+            "said": compacted.map(|s| self.said_in(s)).unwrap_or_default(),
         })
+    }
+
+    /// What the user said in a session that still holds, in their own right:
+    /// rules first, then the rest, newest first.
+    fn said_in(&self, session: &str) -> Vec<serde_json::Value> {
+        let rule = |n: &MemoryNode| {
+            matches!(
+                n.memory_type,
+                MemoryType::Procedural | MemoryType::AntiPattern | MemoryType::Correction
+            )
+        };
+        let turns: std::collections::HashSet<MemoryId> =
+            self.db.memory_ids_with_tag("turn").into_iter().collect();
+        let mut said: Vec<MemoryNode> = self
+            .db
+            .memory_ids_in_session(session)
+            .into_iter()
+            .filter(|id| !turns.contains(id))
+            .filter_map(|id| self.db.get_memory(id).ok())
+            .filter(|n| rule(n) || n.memory_type == MemoryType::Semantic)
+            .filter(|n| n.intention.is_none() && self.db.is_active_at(n, now_us()))
+            // Shown already, at the top.
+            .filter(|n| !n.tags.iter().any(|t| t == "scope:always"))
+            .filter(|n| {
+                let origin = n.provenance.as_ref();
+                let status = origin.and_then(|p| p.status.as_ref());
+                origin.and_then(|p| p.said_by.as_ref()) == Some(&mentedb::Speaker::User)
+                    && match status {
+                        None | Some(mentedb::Status::Stated) => true,
+                        // "Never do X", said to turn X down.
+                        Some(mentedb::Status::Rejected) => n.memory_type == MemoryType::AntiPattern,
+                        _ => false,
+                    }
+            })
+            .collect();
+        let when = |n: &MemoryNode| n.event_time.unwrap_or(n.created_at);
+        said.sort_by_key(|n| (!rule(n), std::cmp::Reverse(when(n))));
+        said.truncate(SAID_MAX);
+        said.iter()
+            .map(|n| {
+                json!({
+                    "id": n.id.to_string(),
+                    "version": self.db.version_in_view(n),
+                    "content": n.content,
+                })
+            })
+            .collect()
     }
 
     /// Store a lightweight episodic "action" note, captured live during a

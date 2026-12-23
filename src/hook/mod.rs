@@ -582,6 +582,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             if matches!(payload["source"].as_str(), Some("clear" | "compact")) {
                 forget_injected(data_dir, &session_id);
             }
+            let compacted = (payload["source"] == "compact").then_some(session_id.as_str());
             let mut setup_line = None;
 
             // Resolving the backend (which may spawn and warm the local daemon)
@@ -593,7 +594,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // session start either.
             let fetch = async {
                 match Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await {
-                    Ok(backend) => match backend.session_context().await {
+                    Ok(backend) => match backend.session_context(compacted).await {
                         Ok(c) => {
                             record_auth_state(data_dir, None);
                             Some(c)
@@ -1573,6 +1574,7 @@ fn session_in_view(ctx: &serde_json::Value) -> Vec<Shown> {
             Shown::of(&json!({ "id": v["id"], "version": v["version"], "content": text }))
         })
         .collect();
+    shown.extend(list("said").into_iter().flatten().filter_map(Shown::of));
     shown.extend(Shown::of(
         &json!({ "id": ctx["profile_id"], "content": ctx["profile"] }),
     ));
@@ -1592,7 +1594,14 @@ fn format_session_context(ctx: &serde_json::Value) -> Option<String> {
         .and_then(|u| u.get("message"))
         .and_then(|v| v.as_str());
 
-    if profile.is_empty() && always.is_empty() && update_msg.is_none() {
+    let said: Vec<&str> = ctx["said"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+
+    if profile.is_empty() && always.is_empty() && said.is_empty() && update_msg.is_none() {
         return None;
     }
 
@@ -1612,6 +1621,15 @@ fn format_session_context(ctx: &serde_json::Value) -> Option<String> {
         text.push_str("## Standing rules (always apply)\n");
         for a in always.iter().take(SESSION_RULES_MAX) {
             text.push_str(&format!("- {a}\n"));
+        }
+    }
+    if !said.is_empty() {
+        text.push_str(
+            "## What the user said earlier in this conversation, before it was summarized\n\
+             Anything they said or changed later, in the summary or since, comes first.\n",
+        );
+        for s in said {
+            text.push_str(&format!("- {s}\n"));
         }
     }
     Some(text)

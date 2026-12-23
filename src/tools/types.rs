@@ -19,6 +19,11 @@ pub struct StoreMemoryRequest {
     pub scope: Option<String>,
     #[schemars(description = "Optional key-value metadata")]
     pub metadata: Option<serde_json::Map<String, serde_json::Value>>,
+    #[schemars(
+        description = "For a procedural or anti_pattern memory: 3 to 5 messages someone might send at a moment when it matters without thinking of it, each different and in other words than the rule. It then comes up at such moments"
+    )]
+    #[serde(default)]
+    pub situations: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

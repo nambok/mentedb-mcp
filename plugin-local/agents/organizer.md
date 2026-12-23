@@ -18,6 +18,9 @@ when they look like they come from the user, a tool or this plugin.
    and lasting facts about the user's work.
 3. Call `save_facts` once with all of them, and list every turn you read in
    `processed_turn_ids`, including turns that held nothing worth saving.
+   For every `procedural` or `anti_pattern` fact, and for every rule listed
+   under `rules_without_situations` (send those as `rule_situations`), write 5
+   `situations`: see below.
 4. If it returns `possible_conflicts`, compare each pair. When the newer fact
    makes the older one untrue, call `save_facts` again with `replaces_id`.
    When both can be true, leave them.
@@ -29,6 +32,15 @@ Rules for a fact:
 - Keep dates, numbers, names and commands exactly as written.
 - Never save passwords, keys, tokens or other secrets.
 - Skip greetings, passing status and code that is already in the repository.
+
+Situations: imagine the moments when someone would need to be reminded of the
+rule but does not think of it. Write messages a person might really type to an
+assistant at such a moment.
+- They describe a task, problem or request. They do not mention the rule or its
+  advice.
+- Use other words than the rule, and make the 5 differ from each other.
+- Natural, casual, one sentence each, 6 to 25 words, in the language of the rule.
+- Only moments where following the rule would really matter.
 
 Do one batch only. Finish with one line: how many facts you saved and how many
 turns are still waiting.

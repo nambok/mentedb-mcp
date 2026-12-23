@@ -37,6 +37,8 @@ impl MenteDbServer {
         };
         let mut node = MemoryNode::new(AgentId(agent_id), memory_type, req.content, embedding);
 
+        node.situations = super::facts::situations(&req.situations);
+
         let mut tags = req.tags.unwrap_or_default();
         // Scope tag: 'always' memories are surfaced on every process_turn.
         if !tags.iter().any(|t| t.starts_with("scope:")) {

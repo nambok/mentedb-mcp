@@ -443,3 +443,46 @@ fn test_forget_all() {
     );
     assert_eq!(result["status"], "reset_complete");
 }
+
+/// A tool's answer, which is JSON in a text block.
+fn answer(resp: &Value) -> Value {
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {resp}"))
+}
+
+#[test]
+fn rules_are_handed_out_until_they_have_situations() {
+    let mut mcp = McpProcess::spawn("rule-situations");
+    mcp.initialize();
+    let store = |mcp: &mut McpProcess, text: &str, kind: &str, when: &[&str]| {
+        let args = json!({ "content": text, "memory_type": kind, "situations": when });
+        answer(&mcp.call_tool("store_memory", args))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let bare = store(&mut mcp, "Tell support an hour ahead.", "procedural", &[]);
+    store(
+        &mut mcp,
+        "Never ship on Friday.",
+        "anti_pattern",
+        &["release this today?"],
+    );
+    store(&mut mcp, "The office is in Boston.", "semantic", &[]);
+
+    let waiting = |mcp: &mut McpProcess| -> Vec<String> {
+        answer(&mcp.call_tool("get_unprocessed_turns", json!({})))["rules_without_situations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(waiting(&mut mcp), std::slice::from_ref(&bare));
+    let args = json!({
+        "facts": [],
+        "rule_situations": [{ "id": bare, "situations": ["we take the shop down tonight"] }],
+    });
+    assert!(answer(&mcp.call_tool("save_facts", args))["facts"].is_array());
+    assert!(waiting(&mut mcp).is_empty());
+}

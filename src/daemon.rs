@@ -598,6 +598,7 @@ async fn injection_context(
                     mentedb::injection::SelectionReason::Pinned => "pinned",
                     mentedb::injection::SelectionReason::Relevant => "relevant",
                     mentedb::injection::SelectionReason::ModeRule => "mode_rule",
+                    mentedb::injection::SelectionReason::Situation => "situation",
                 },
             })
         })
@@ -644,7 +645,14 @@ fn record_outcome(
     } else {
         db.embed_text(assistant_text).ok().flatten()
     };
-    let counts = db.record_injection_outcome(&shown, reply_embedding.as_deref())?;
+    // The reply itself tells which memories it drew on; those used together
+    // bring each other along later.
+    let counts = db.record_outcome(&mentedb::InjectionOutcome {
+        shown: &shown,
+        reply: Some(assistant_text),
+        reply_embedding: reply_embedding.as_deref(),
+        ..Default::default()
+    })?;
     if let Err(e) = db.flush() {
         tracing::warn!(error = %e, "post-outcome flush failed");
     }

@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_inference, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Check LLM output text against known facts for contradictions, forgotten facts, and reinforcements."
+        description = "Check a text against the facts you pass in known_facts, for contradictions and omissions. Does not search memory."
     )]
     async fn check_stream(
         &self,
@@ -64,7 +64,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Run write-time inference on a memory to detect contradictions, suggest edges, mark obsolescence, and adjust confidence."
+        description = "Compare one stored memory with similar ones and apply the result: close copies and replaced facts, link related ones. Already runs on every store, so rarely needed."
     )]
     async fn write_inference(
         &self,

@@ -1,7 +1,7 @@
 # MenteDB plugin for Claude
 
 One install gives Claude persistent memory backed by your MenteDB account:
-recall before answering, capture after replying, contradiction handling, and
+recall before answering, capture after replying, replacement of facts that changed, and
 context that survives compaction.
 
 ## Install

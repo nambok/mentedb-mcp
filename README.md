@@ -1,6 +1,6 @@
 # MenteDB MCP Server
 
-> **Beta** — MenteDB is under active development. APIs may change between minor versions.
+> **Beta.** MenteDB is under active development. APIs may change between minor versions.
 
 The MCP (Model Context Protocol) server for MenteDB, the mind database for AI agents.
 
@@ -40,12 +40,12 @@ This writes six hooks into `~/.claude/settings.json` (and every other Claude Cod
 
 | Hook | What it does |
 |------|-------------|
-| `UserPromptSubmit` | Recalls context for your prompt and injects it before the model responds |
+| `UserPromptSubmit` | Recalls context for your prompt and injects it before the model responds. Each line says the project the memory is from (if it has one), its day, and why it was chosen |
 | `PostToolUse` | Captures significant actions (file edits, non-trivial commands) as they happen, so a long agentic session never loses work if it is interrupted |
-| `PreToolUse` | Before each shell command, sends the command text to MenteDB and injects the stored rules that bear on it, matched by meaning rather than a fixed list of actions, so commit style and PR format preferences apply at the moment they matter. It never approves or blocks a command, gives up after 1.5 seconds, and prints nothing on failure |
+| `PreToolUse` | Before each shell command, sends the command text to MenteDB, with the passwords, keys and tokens it recognises removed, and injects the stored rules that bear on it, matched by meaning rather than a fixed list of actions, so commit style and PR format preferences apply at the moment they matter. It never approves or blocks a command, gives up after 1.5 seconds, and prints nothing on failure |
 | `Stop` | Stores the completed turn (your prompt plus the assistant's answer) through the full cognitive pipeline |
 | `PreCompact` | Makes everything captured so far durable before Claude Code compacts a long session |
-| `SessionStart` | Injects your user profile and always-scoped memories at session start, resume, and right after context compaction |
+| `SessionStart` | Injects your user profile (who you are, and the preferences you stated yourself) and always-scoped memories at session start, resume, and right after context compaction |
 
 Why hooks beat MCP for memory:
 
@@ -58,22 +58,35 @@ The hook backend follows your login state: cloud when authenticated (each hook i
 
 ### How it works
 
-Once logged in, the MCP server runs as a thin HTTP client — all memory operations (store, search, recall) are handled by MenteDB Cloud. This means:
+Once logged in, the MCP server runs as a thin HTTP client: all memory operations (store, search, recall) are handled by MenteDB Cloud. This means:
 
 - No local database locks
 - Multiple editor sessions can run simultaneously
 - Memories sync across devices automatically
 - Embeddings and extraction are handled server-side (no local GPU needed)
 
-### Local mode (offline/self-hosted)
+### Local mode
 
-If you prefer to run entirely offline without cloud:
+Keep every memory on your own computer, with no account and no API key. In Claude Code, install the plugin:
 
-```bash
-mentedb-mcp --local
+```
+/plugin marketplace add nambok/mentedb-mcp
+/plugin install mentedb-local@mentedb
 ```
 
-In local mode, the server uses an embedded database at `~/.mentedb/`. Multiple processes can share it safely: writes are serialized with a cross-process file lock (flock) and reads are lock-free.
+The plugin uses the Claude account you are already signed in to, on a Claude plan or an API key. A small Claude helper turns your saved conversations into facts, rules and reminders in the background of your session. It is on by default, counts toward your normal Claude usage, and can be turned off in the plugin's settings.
+
+For any other tool, run setup with its name:
+
+```bash
+npx mentedb-mcp@latest setup codex --local
+```
+
+The names are `codex`, `gemini`, `copilot`, `cursor`, `opencode`, `devin`, `zed`, `cline` and `claude` (Claude Desktop). Setup downloads the program and a small language model once, checks that a memory can be stored and found, and only then changes the tool's settings.
+
+Memories are kept in `~/.mentedb/`. One background program owns the database, so all your sessions and tools can use it at the same time. It stops after 30 idle minutes and starts again when needed. `mentedb-mcp doctor --local` finds problems, and `mentedb-mcp uninstall codex` removes a tool and keeps your memories.
+
+The full guide, with each tool, troubleshooting and notes for organizations, is at [mentedb.com/docs/local](https://mentedb.com/docs/local).
 
 ### Alternative: install from source
 
@@ -106,7 +119,7 @@ The `update` command shows you the exact instructions that will be written and a
 | `status` | Print a health summary from local state: auth, daemon, cloud reachability, retry spool, last sync (exits 1 when unhealthy) |
 | `doctor` | Diagnose the full memory pipeline (credentials, hooks, capture, spool) |
 | `accounts` | Manage named accounts: `add`, `list`, `use`, `remove` |
-| `sync` | Push memories from the local database up to MenteDB Cloud |
+| `sync` | Push memories from the local database up to MenteDB Cloud, with their dates and reminders. Facts that were replaced stay behind |
 | `hook <event>` | Process a lifecycle hook: user-prompt, stop, session-start, post-tool-use, pre-tool-use, pre-compact |
 | `daemon` | Run the local hook daemon (started automatically by hooks when needed) |
 
@@ -187,17 +200,43 @@ The `alwaysAllow` list lets memory tools run without approval prompts.
 
 ## Tools
 
-By default the server exposes only the essential tools: 5 in cloud mode (after login), 4 in local mode, where `store_memories` is not available.
+By default the server exposes only the essential tools: 7 in cloud mode (after login), 8 in local mode, where `store_memories` is not available.
 
 | Tool | Description |
 |------|-------------|
-| `process_turn` | **Call every turn.** Stores conversation, retrieves context, detects contradictions, generates pain warnings. Triggers automatic enrichment when LLM is configured. Accepts `project_context` and `agent_id` for scoping. |
+| `process_turn` | **Call every turn**, unless hooks already do it. Stores the turn and returns relevant memories, pinned rules and warnings. Accepts `project_context` and `agent_id` for scoping. |
 | `store_memory` | Store an important fact with type, tags, and optional scope. |
 | `store_memories` | Cloud mode only. Store several memories in one batch transaction (one lock and flush, near duplicate rejection). Accepts optional `agent_id` for scoped ownership. |
-| `search_memories` | Semantic search by query, or get full content by memory UUID. Accepts `limit` (default 10, max 50) and `memory_type` filter. |
+| `search_memories` | Search by meaning and keyword, or get full content by memory UUID. Accepts `limit` (default 10, max 50) and `memory_type` filter. |
 | `forget_memory` | Delete a memory by ID. Accepts optional `reason` for audit logging. |
+| `list_reminders` | What the user asked to be reminded of and is not done yet. With `closed`, also what is done, cancelled or expired. |
+| `update_reminder` | Mark a reminder `done`, `cancelled`, `moved` (with the new time or moment) or `waiting` again. |
+| `get_unprocessed_turns`, `save_facts` | Local mode only. Hand out stored turns and save the facts and reminders found in them. Once a day, when there is something new, also the facts your profile is written from. |
 
-The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes a larger set: the five above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, and `store_memory_multimodal`.
+The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes 18 tools: the seven above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, `store_memory_multimodal`, `erase_memory`, and `erase_session`.
+
+`forget_memory` removes a memory from recall. `erase_memory` and `erase_session` remove it for good, along with everything derived from it, and return a receipt.
+
+### Reminders
+
+"When the release is out, remind me to rotate the key" is saved as a reminder: what is to be done, and the moment or the time it is for. It comes up when a message shows that the moment has come, or from its time on, and it is marked shown, not done. In a new session it comes up again, until it is marked done or cancelled, or until it expires (30 days after its time, unless told otherwise). MenteDB Cloud recognises reminders in every turn, and the local plugin when it organizes stored turns. In either mode `store_memory` takes them at once, with `remind`:
+
+```json
+{
+  "content": "Rotate the signing key",
+  "memory_type": "semantic",
+  "remind": {
+    "when": "the 2.4 release is out",
+    "moments": ["2.4 just went live, all green", "release is done, what is next?"]
+  }
+}
+```
+
+`due` takes a time instead of a moment, or besides it. Without an offset it is read on the clock of the user's computer; for this the time and its offset are sent to the cloud with each turn.
+
+### What a session has in view
+
+With hooks, a memory that was shown is not sent again until the context it is in is compacted or cleared. If it is edited, replaced or deleted in the meantime, the next prompt says what was told and what holds now, under "Corrections". A subagent has a context of its own. Without hooks, `process_turn` returns what is relevant each time.
 
 ### Multi agent isolation
 
@@ -211,25 +250,24 @@ Hitting a monthly limit never breaks recall: reads keep working, new turns are s
 
 | Field | Description |
 |-------|-------------|
-| `context` | Top 10 semantically relevant memories + all always-scoped memories |
-| `stored` | Number of facts auto-extracted and stored from this turn |
-| `contradictions` | Number of contradictions detected |
-| `pain_warnings` | Array of `{ signal_id, intensity, description }` from anti_pattern memories matching current context (omitted when empty) |
+| `context` | Up to 10 memories, most relevant first. In cloud mode, all always-scoped memories as well; in local mode they count toward the 10 |
+| `stored` | Number of memories stored from this turn. In local mode this is the turn itself |
+| `contradictions` | Local mode: places where the reply disagrees with the returned memories. Cloud mode: stored facts that the turn contradicts, with details in `contradiction_details` |
+| `pain_warnings` | Array of `{ signal_id, intensity, description }` for recorded pain signals whose keywords appear in the message (omitted when empty) |
 | `proactive_recalls` | Memories surfaced by detected action keywords (omitted when empty) |
 | `detected_actions` | Action keywords recognized in the turn (omitted when empty) |
 
 ### Automatic Enrichment
 
-In local mode, when an LLM provider is configured, `process_turn` automatically triggers a background enrichment pipeline that enhances your memory graph over time:
+In local mode, when an LLM provider is configured, `process_turn` runs an enrichment pipeline about every 50 turns:
 
 | Phase | What it does |
 |-------|-------------|
 | **Extraction** | Converts raw conversations into structured semantic facts and entity nodes |
-| **Entity Linking** | Resolves duplicates and aliases (e.g., "JS" ↔ "JavaScript") using rules + LLM |
+| **Entity Linking** | Resolves duplicates and aliases (such as "JS" and "JavaScript") with rules and the model |
 | **Community Detection** | Groups related entities and generates summaries per community |
-| **User Model** | Builds an always-available user profile from accumulated knowledge |
 
-Enrichment is **fully automatic** — no additional tools or configuration needed beyond setting an LLM provider. Results feed directly into future `process_turn` context retrieval, improving recall quality over time.
+It needs nothing beyond an LLM provider. The results are stored as memories, so later turns can recall them.
 
 Configure an LLM provider via environment variables (the provider defaults to `mock`, which disables enrichment, so it must be set explicitly):
 
@@ -246,9 +284,13 @@ export MENTEDB_LLM_API_KEY=sk-ant-...
 export MENTEDB_LLM_PROVIDER=ollama
 ```
 
-In cloud mode enrichment runs server side and needs no configuration.
+In cloud mode the server does its own version and needs no configuration: it extracts facts from each turn, checks them against stored ones, merges near duplicates every few hours, and rebuilds your profile once a day.
 
-Without an LLM provider, the MCP server works perfectly — enrichment simply doesn't run.
+Without an LLM provider, local mode still stores and recalls every turn. A fact stored again with a changed value replaces the old one, but facts that conflict in different words are not matched.
+
+### Ranking
+
+Both modes search by vector and keyword together and blend in how recently a memory was used. Local mode uses the engine defaults, which fuse the two lists by rank. MenteDB Cloud fuses by normalized score, so a clearly stronger match stays ahead.
 
 ### Memory Types
 
@@ -272,11 +314,11 @@ Set `scope: 'always'` when the user says "always remember this" or states a hard
 
 ### Memory Quality Guidelines
 
-- **One fact per memory** — don't combine unrelated facts in a single memory
-- **Self-contained** — "User prefers tabs over spaces in Python" not just "prefers tabs"
-- **Include context** — "For mentedb-mcp, deploy with..." not just "deploy with..."
-- **Keep under 200 words** — summarize if needed
-- **Don't store** — greetings, temporary info, large code blocks, chitchat
+- **One fact per memory**: don't combine unrelated facts in a single memory
+- **Self-contained**: "User prefers tabs over spaces in Python" not just "prefers tabs"
+- **Include context**: "For mentedb-mcp, deploy with..." not just "deploy with..."
+- **Keep under 200 words**: summarize if needed
+- **Don't store**: greetings, temporary info, large code blocks, chitchat
 
 ### Resilience
 
@@ -284,7 +326,7 @@ Even if `process_turn` fails or errors on a turn, always call it again on the ne
 
 ### Local mode: full tools (`--full-tools`)
 
-In local mode (`--local`), you can expose all 32 tools with `--full-tools` for advanced memory operations including knowledge graph traversal, consolidation, cognitive systems, and GDPR forget.
+In local mode (`--local`), you can expose all 36 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `gdpr_forget`, `compress_memory` and `forget_all`.
 
 ## Configuration
 
@@ -294,13 +336,13 @@ In local mode (`--local`), you can expose all 32 tools with `--full-tools` for a
 mentedb-mcp [OPTIONS]
 
 Options:
-  --local                     Force local mode (embedded database; safe for concurrent processes via file locking)
+  --local                     Force local mode, even when logged in to the cloud
   --data-dir <PATH>           Data directory path [default: ~/.mentedb]
   --embedding-dim <DIM>       Dimension of the hash fallback used only if the local embedding model fails to load [default: 128]
   --llm-provider <PROVIDER>   LLM provider for local extraction: openai, anthropic, ollama, mock [default: mock]
   --llm-api-key <KEY>         API key for the LLM provider (overrides env var)
   --llm-model <MODEL>         Model name override for the LLM provider
-  --full-tools                Expose all 32 tools (local mode only, default: 4 essential tools)
+  --full-tools                Expose all 36 tools (local mode only, default: 8 essential tools)
   -h, --help                  Print help
 ```
 
@@ -320,9 +362,9 @@ The server writes logs to both stderr and a rolling file at `~/.mentedb/mentedb-
 
 ## Architecture
 
-**Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. No memories are stored locally; only credentials, logs, and the hooks' retry spool live under `~/.mentedb/`.
+**Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. There is no local database. Credentials, logs, and turns that could not be sent yet are kept under `~/.mentedb/`.
 
-**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 32 tools including knowledge graph, consolidation, and cognitive systems.
+**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 36 tools including knowledge graph, consolidation, and cognitive systems.
 
 ## Issues
 

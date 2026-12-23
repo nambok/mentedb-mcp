@@ -3,18 +3,28 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_ingest, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Ingest a raw conversation, extract structured memories via LLM, run cognitive checks, and store the results. Returns extraction statistics and stored memory IDs."
+        description = "Extract memories from a past conversation with a language model and store them. Pass a real provider: the default, mock, stores placeholder facts. Not for the current turn, use process_turn."
     )]
     async fn ingest_conversation(
         &self,
         Parameters(req): Parameters<IngestConversationRequest>,
     ) -> Result<CallToolResult, McpError> {
-        let provider_name = req.provider.as_deref().unwrap_or(&self.config.llm_provider);
-        let api_key = req
-            .api_key
-            .or_else(|| self.config.llm_api_key.clone())
-            .or_else(|| std::env::var("MENTEDB_LLM_API_KEY").ok())
-            .or_else(|| std::env::var("OPENAI_API_KEY").ok());
+        // The configured model belongs to the configured provider. A call that
+        // names another one gets neither its key nor its model name.
+        let configured = self.llm().map(|l| l.config.clone());
+        let provider_name = match &req.provider {
+            Some(p) => p.trim().to_lowercase(),
+            None => configured
+                .as_ref()
+                .map_or("mock".to_string(), |c| c.provider.clone()),
+        };
+        let configured = configured.filter(|c| c.provider == provider_name);
+        let llm = LlmConfig::new(
+            &provider_name,
+            req.api_key
+                .or_else(|| configured.as_ref().and_then(|c| c.api_key.clone())),
+            req.model.or_else(|| configured.and_then(|c| c.model)),
+        );
 
         let agent_id = match req.agent_id.as_deref() {
             Some(id_str) => match parse_uuid(id_str) {
@@ -24,38 +34,11 @@ impl MenteDbServer {
             None => Uuid::nil(),
         };
 
-        let config = match provider_name.to_lowercase().as_str() {
-            "openai" => {
-                let key = match api_key {
-                    Some(k) => k,
-                    None => {
-                        return error_result(
-                            "API key required for OpenAI. Set OPENAI_API_KEY env var or pass api_key.",
-                        );
-                    }
-                };
-                ExtractionConfig::openai(key)
-            }
-            "anthropic" => {
-                let key = match api_key {
-                    Some(k) => k,
-                    None => {
-                        return error_result(
-                            "API key required for Anthropic. Set MENTEDB_LLM_API_KEY env var or pass api_key.",
-                        );
-                    }
-                };
-                ExtractionConfig::anthropic(key)
-            }
-            "ollama" => ExtractionConfig::ollama(),
-            "mock" => ExtractionConfig::default(),
-            other => {
-                return error_result(&format!(
-                    "Unknown provider: {other}. Use openai, anthropic, ollama, or mock."
-                ));
-            }
-        }
-        .with_output_env();
+        let config = match llm.map(|l| l.extraction()) {
+            None => ExtractionConfig::default(),
+            Some(Ok(config)) => config,
+            Some(Err(e)) => return error_result(&e),
+        };
 
         // Gather existing memories for dedup/contradiction checks via HNSW
         let existing_memories = {

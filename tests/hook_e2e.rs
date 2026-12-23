@@ -120,6 +120,7 @@ fn run_hook(data_dir: &Path, event: &str, payload: &serde_json::Value) -> String
         // suite is reproducible and exercises the BM25 keyword recall path.
         // The auto-spawned daemon inherits this from the hook process.
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("HOME", data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -144,6 +145,7 @@ fn spawn_daemon(data_dir: &Path) -> DaemonGuard {
     let child = Command::new(BIN)
         .args(["--data-dir", data_dir.to_str().unwrap(), "daemon"])
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("HOME", data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -264,8 +266,11 @@ fn hook_full_turn_loop_with_autospawn() {
     assert!(out.trim().is_empty(), "stop hook must print nothing: {out}");
 
     // Session state advanced.
-    let state_raw =
-        std::fs::read_to_string(dir.path().join(format!("hook_sessions/{session}.json"))).unwrap();
+    let state_raw = std::fs::read_to_string(
+        dir.path()
+            .join(format!("local/hook_sessions/{session}.json")),
+    )
+    .unwrap();
     let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
     assert_eq!(state["turn_id"], 1);
     assert!(state["pending_prompt"].is_null());
@@ -395,6 +400,8 @@ fn hook_tolerates_garbage_input() {
             "hook",
             "stop",
         ])
+        .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("HOME", dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -495,6 +502,46 @@ fn pre_tool_use_injects_action_rules_before_commit() {
         "the hook must never emit a permission decision"
     );
 
+    // It is in front of the assistant now, so the next commit does not bring it
+    // again. A subagent has not seen it, and a compaction takes it away.
+    let commit = |extra: serde_json::Value| {
+        let mut payload = serde_json::json!({
+            "session_id": "sess-pre",
+            "tool_name": "Bash",
+            "tool_input": { "command": "git commit -m \"fix: y\"" },
+        });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        run_hook(dir.path(), "pre-tool-use", &payload)
+    };
+    let out = commit(serde_json::json!({}));
+    assert!(!out.contains("Co-Authored-By"), "told twice: {out}");
+    let out = commit(serde_json::json!({ "agent_id": "helper" }));
+    assert!(out.contains("Co-Authored-By"), "withheld: {out}");
+    run_hook(
+        dir.path(),
+        "pre-compact",
+        &serde_json::json!({ "session_id": "sess-pre" }),
+    );
+    // The same payload within moments would count as the same event.
+    let out = commit(serde_json::json!({ "cwd": "/tmp/myproj" }));
+    assert!(out.contains("Co-Authored-By"), "lost at compaction: {out}");
+
+    // That a command ran before is no rule for running it again.
+    let bench = serde_json::json!({
+        "session_id": "sess-bench",
+        "tool_name": "Bash",
+        "tool_input": { "command": "make benchmark-report" },
+        "cwd": "/tmp/myproj",
+    });
+    run_hook(dir.path(), "post-tool-use", &bench);
+    let mut later = bench.clone();
+    later["session_id"] = "sess-later".into();
+    let out = run_hook(dir.path(), "pre-tool-use", &later);
+    assert!(out.trim().is_empty(), "a log shown as a rule: {out}");
+
     // A clearly unrelated action surfaces no governing rule. (Fine
     // distinctions between sibling commands, git log vs git commit, are
     // embedder-quality dependent and covered deterministically by the engine's
@@ -527,6 +574,80 @@ fn pre_tool_use_injects_action_rules_before_commit() {
         }),
     );
     assert!(out.trim().is_empty(), "non-Bash tools are ignored: {out}");
+}
+
+/// Two projects can say the same thing with another value: the printed line
+/// has to say which project each one is from.
+#[test]
+fn a_prompt_prints_the_project_of_a_memory() {
+    let _serial = serial();
+    use mentedb::prelude::*;
+    use mentedb_core::types::AgentId;
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut db = mentedb::MenteDb::open(dir.path()).unwrap();
+        db.set_embedder(Box::new(mentedb_embedding::HashEmbeddingProvider::new(128)));
+        for (content, project) in [
+            ("Releases of the kiosk are cut on Tuesday", "portal"),
+            ("Releases of the kiosk are cut on Friday", "webshop"),
+        ] {
+            let emb = db.embed_text(content).ok().flatten().unwrap_or_default();
+            let mut node = MemoryNode::new(
+                AgentId::nil(),
+                MemoryType::Semantic,
+                content.to_string(),
+                emb,
+            );
+            node.tags.push(format!("scope:project:{project}"));
+            db.store(node).unwrap();
+        }
+        db.close().unwrap();
+    }
+    let _guard = spawn_daemon(dir.path());
+    wait_for_daemon(dir.path(), Duration::from_secs(300));
+
+    let out = run_hook(
+        dir.path(),
+        "user-prompt",
+        &serde_json::json!({
+            "session_id": "sess-project",
+            "prompt": "when are releases of the kiosk cut",
+            "hook_event_name": "UserPromptSubmit",
+        }),
+    );
+    assert!(out.contains("cut on Tuesday [portal, "), "got: {out}");
+    assert!(out.contains("cut on Friday [webshop, "), "got: {out}");
+}
+
+/// Another database writes its own profile, so `sync` must not send this one
+/// along as if it were a pinned rule.
+#[test]
+fn an_export_leaves_the_profile_out() {
+    let _serial = serial();
+    use mentedb::prelude::*;
+    use mentedb_core::types::{AgentId, UserId};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let db = mentedb::MenteDb::open(dir.path()).unwrap();
+        db.store_user_profile("The user runs a bakery.", UserId::nil(), AgentId::nil())
+            .unwrap();
+        db.store(MemoryNode::new(
+            AgentId::nil(),
+            MemoryType::Semantic,
+            "The oven was replaced in May.".to_string(),
+            Vec::new(),
+        ))
+        .unwrap();
+        db.close().unwrap();
+    }
+    let _guard = spawn_daemon(dir.path());
+    let info = wait_for_daemon(dir.path(), Duration::from_secs(300));
+    let (code, body) = daemon_post(&info, "/v1/export", &serde_json::json!({}));
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("The oven was replaced"), "{body}");
+    assert!(!body.contains("bakery"), "{body}");
 }
 
 #[test]
@@ -604,6 +725,10 @@ fn session_start_self_updates_hook_registrations() {
     let foreign = r#"{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "other-tool hook stop" } ] } ] } }"#;
     std::fs::write(theirs.join("settings.json"), foreign).unwrap();
 
+    let _guard = DaemonGuard {
+        child: None,
+        data_dir: data_dir.path().to_path_buf(),
+    };
     let run = |label: &str| {
         let mut child = Command::new(BIN)
             .args([
@@ -614,6 +739,7 @@ fn session_start_self_updates_hook_registrations() {
                 "session-start",
             ])
             .env("HOME", home.path())
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("MENTEDB_HOOK_NO_SELF_UPDATE")
             .stdin(Stdio::piped())
@@ -639,6 +765,10 @@ fn session_start_self_updates_hook_registrations() {
         "missing hook must be added: {updated}"
     );
     assert!(
+        updated.contains("startup|resume|clear|compact"),
+        "a cleared session must get its context too: {updated}"
+    );
+    assert!(
         updated.contains("hook user-prompt"),
         "existing hooks must survive"
     );
@@ -651,7 +781,7 @@ fn session_start_self_updates_hook_registrations() {
         foreign,
         "profiles without mentedb hooks must never be touched"
     );
-    let marker = std::fs::read_to_string(data_dir.path().join("hooks_version")).unwrap();
+    let marker = std::fs::read_to_string(data_dir.path().join("local/hooks_version")).unwrap();
     assert_eq!(marker.trim(), env!("CARGO_PKG_VERSION"));
 
     // Second run: marker matches, nothing changes, no refresh notice.
@@ -938,4 +1068,90 @@ fn a_slow_server_gets_smaller_batches_and_the_backlog_drains() {
         .parse()
         .unwrap();
     assert!(learned < 50, "the smaller size is remembered: {learned}");
+}
+
+/// What the hooks around a shell command put on the wire carries no credential
+/// from that command, or from the name of the directory it ran in.
+#[test]
+fn shell_command_hooks_send_no_secrets() {
+    use std::io::{BufRead, BufReader, Read};
+    let _guard = serial();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = reader.read_exact(&mut body);
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&body).to_string());
+            let resp = r#"{"content":[{"type":"text","text":"{}"}],"is_error":false}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.len(),
+                resp
+            );
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    // The last credential straddles the length a stored note is cut at.
+    let command = format!(
+        "make deploy; curl -u admin:FAKEpass123 https://x.example; export API_KEY=FAKEsecretvalue123 \
+         DB_PASSWORD=FAKEpw; echo {} sk-FAKEFAKEFAKEFAKEFAKEFAKE",
+        "x".repeat(90)
+    );
+    for event in ["pre-tool-use", "post-tool-use"] {
+        let payload = serde_json::json!({
+            "session_id": "wire-test",
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+            "cwd": "/tmp/app-password=FAKEdirname",
+        });
+        let mut child = Command::new(BIN)
+            .args([
+                "--data-dir",
+                data_dir.path().to_str().unwrap(),
+                "hook",
+                event,
+            ])
+            .env("HOME", home.path())
+            .env("MENTEDB_API_KEY", "test-key")
+            .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
+            .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("failed to run hook");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    let sent = seen.lock().unwrap().join("\n");
+    for tool in ["get_action_rules", "store_memory"] {
+        assert!(sent.contains(tool), "{tool} was not called: {sent}");
+    }
+    assert!(sent.contains("make deploy"), "the command itself is sent");
+    assert!(!sent.contains("FAKE"), "a credential was sent: {sent}");
 }

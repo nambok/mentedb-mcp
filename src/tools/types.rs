@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StoreMemoryRequest {
-    #[schemars(description = "The text content of the memory to store")]
+    #[schemars(description = "The text of the memory, one fact, at most 4096 bytes")]
     pub content: String,
     #[schemars(
         description = "Memory type: episodic, semantic, procedural, anti_pattern, reasoning, or correction"
@@ -19,6 +19,28 @@ pub struct StoreMemoryRequest {
     pub scope: Option<String>,
     #[schemars(description = "Optional key-value metadata")]
     pub metadata: Option<serde_json::Map<String, serde_json::Value>>,
+    #[schemars(
+        description = "For a procedural or anti_pattern memory: 3 to 5 messages someone might send at a moment when it matters without thinking of it, each different and in other words than the rule. It then comes up at such moments"
+    )]
+    #[serde(default)]
+    pub situations: Vec<String>,
+    #[schemars(
+        description = "Makes this a reminder: content says what is to be done, this says when. It comes up at that time or moment until it is marked done or cancelled with update_reminder"
+    )]
+    #[serde(default)]
+    pub remind: Option<crate::remind::Remind>,
+    #[schemars(
+        description = "Whose word it is: user (they said it or clearly agreed), assistant (only the assistant said it) or other (someone else's, passed on). Leave out when not known"
+    )]
+    pub said_by: Option<String>,
+    #[schemars(
+        description = "How it was meant: stated, planned (for later), suggested (proposed, the user has not agreed), quoted (someone else's view) or rejected (turned down). Leave out when not known"
+    )]
+    pub status: Option<String>,
+    #[schemars(
+        description = "When this was said or learned, if not now: 2026-01-31, or 2026-01-31T09:30:00+01:00"
+    )]
+    pub date: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -79,7 +101,9 @@ pub struct AssembleContextRequest {
     pub query: String,
     #[schemars(description = "Maximum token budget for the assembled context")]
     pub token_budget: usize,
-    #[schemars(description = "Output format: structured, compact, or delta")]
+    #[schemars(
+        description = "structured (default), compact, or delta. delta returns only what this session's last delta call did not already return"
+    )]
     pub format: Option<String>,
 }
 
@@ -87,7 +111,9 @@ pub struct AssembleContextRequest {
 pub struct RegisterEntityRequest {
     #[schemars(description = "Name of the entity to register")]
     pub name: String,
-    #[schemars(description = "Type classification of the entity (e.g. person, tool, concept)")]
+    #[schemars(
+        description = "Kind of entity, for example person or tool. Returned as given, not stored"
+    )]
     pub entity_type: String,
 }
 
@@ -96,11 +122,17 @@ pub struct IngestConversationRequest {
     #[schemars(description = "The raw conversation text to extract memories from")]
     pub conversation: String,
     #[schemars(
-        description = "LLM provider to use: openai, anthropic, ollama, or mock (default: mock)"
+        description = "openai, anthropic, ollama or mock (default: the server's --llm-provider, mock if unset). mock stores placeholder facts"
     )]
     pub provider: Option<String>,
-    #[schemars(description = "API key for the LLM provider (uses env var if not provided)")]
+    #[schemars(
+        description = "API key for the provider (default: the server's, if it is the same provider)"
+    )]
     pub api_key: Option<String>,
+    #[schemars(
+        description = "Model name (default: the server's --llm-model, if it is the same provider)"
+    )]
+    pub model: Option<String>,
     #[schemars(
         description = "Optional agent UUID that owns extracted memories (defaults to nil UUID)"
     )]
@@ -213,8 +245,9 @@ pub struct RecordTrajectoryRequest {
 pub struct DetectInterferenceRequest {
     #[schemars(description = "List of memory UUIDs to check for interference")]
     pub memory_ids: Vec<String>,
-    #[schemars(description = "Similarity threshold (reserved for future use)")]
-    #[allow(dead_code)]
+    #[schemars(
+        description = "Report pairs more similar than this, from 0.0 to 1.0 (default: the engine's)"
+    )]
     pub similarity_threshold: Option<f32>,
 }
 

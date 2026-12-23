@@ -50,6 +50,11 @@ impl McpProcess {
             .arg("mock")
             .arg("--full-tools")
             .arg("--local")
+            // Nothing of the person running the tests: not their settings, not
+            // their memories, not their model files.
+            .env("HOME", &data_dir)
+            .env("USERPROFILE", &data_dir)
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -141,6 +146,14 @@ impl Drop for McpProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The daemon outlives its sessions.
+        let _ = Command::new(binary_path())
+            .args(["--local", "--data-dir"])
+            .arg(&self.data_dir)
+            .arg("stop")
+            .env("HOME", &self.data_dir)
+            .env("USERPROFILE", &self.data_dir)
+            .output();
         let _ = std::fs::remove_dir_all(&self.data_dir);
     }
 }
@@ -429,4 +442,504 @@ fn test_forget_all() {
         json!({ "confirm": "CONFIRM", "reason": "test reset" }),
     );
     assert_eq!(result["status"], "reset_complete");
+}
+
+/// A tool's answer, which is JSON in a text block.
+fn answer(resp: &Value) -> Value {
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {resp}"))
+}
+
+#[test]
+fn rules_are_handed_out_until_they_have_situations() {
+    let mut mcp = McpProcess::spawn("rule-situations");
+    mcp.initialize();
+    let store = |mcp: &mut McpProcess, text: &str, kind: &str, when: &[&str]| {
+        let args = json!({ "content": text, "memory_type": kind, "situations": when });
+        answer(&mcp.call_tool("store_memory", args))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let bare = store(&mut mcp, "Tell support an hour ahead.", "procedural", &[]);
+    store(
+        &mut mcp,
+        "Never ship on Friday.",
+        "anti_pattern",
+        &["release this today?"],
+    );
+    store(&mut mcp, "The office is in Boston.", "semantic", &[]);
+
+    let waiting = |mcp: &mut McpProcess| -> Vec<String> {
+        answer(&mcp.call_tool("get_unprocessed_turns", json!({})))["rules_without_situations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(waiting(&mut mcp), std::slice::from_ref(&bare));
+    let args = json!({
+        "facts": [],
+        "rule_situations": [{ "id": bare, "situations": ["we take the shop down tonight"] }],
+    });
+    assert!(answer(&mcp.call_tool("save_facts", args))["facts"].is_array());
+    assert!(waiting(&mut mcp).is_empty());
+}
+
+#[test]
+fn a_reminder_is_saved_from_a_turn_and_closed_by_a_later_one() {
+    let mut p = McpProcess::spawn("reminders");
+    p.initialize();
+    let said = |p: &mut McpProcess, n: u64, text: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({ "user_message": text, "assistant_response": "Will do.", "turn_id": n }),
+        );
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        assert_eq!(got["remaining"], 0, "{got}");
+        got
+    };
+    let all = |got: &Value| -> Vec<Value> {
+        let turns = got["turns"].as_array().unwrap();
+        turns.iter().map(|t| t["id"].clone()).collect()
+    };
+    let got = said(
+        &mut p,
+        1,
+        "When the 2.4 release is out, remind me to rotate the key.",
+    );
+    let turn = got["turns"][0]["id"].clone();
+    // With the offset of this machine, so that "tomorrow" can be worked out.
+    let time = got["turns"][0]["time"].as_str().unwrap();
+    assert!(time.ends_with('Z') || time[19..].contains(':'), "{time}");
+    let batch = json!({
+        "facts": [{
+            "content": "Rotate the signing key", "memory_type": "semantic", "said_by": "user",
+            "source_turn_ids": [turn],
+            "remind": { "when": "the 2.4 release is out", "moments": ["2.4 just went live"] }
+        }],
+        "processed_turn_ids": all(&got)
+    });
+    let saved = answer(&p.call_tool("save_facts", batch.clone()));
+    let id = saved["facts"][0]["id"].clone();
+    // Sent twice it is one.
+    let again = answer(&p.call_tool("save_facts", batch));
+    assert_eq!(again["facts"][0]["id"], id);
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    assert_eq!(list["reminders"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["reminders"][0]["reminder"]["state"], "waiting");
+
+    let got = said(&mut p, 2, "The key is rotated now, all good with that one.");
+    assert_eq!(got["open_reminders"][0]["id"], id);
+    let refused = p.call_tool(
+        "save_facts",
+        json!({ "reminders": [{ "id": id, "state": "shown" }] }),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    p.call_tool(
+        "save_facts",
+        json!({ "reminders": [{ "id": id, "state": "done" }], "processed_turn_ids": all(&got) }),
+    );
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    assert_eq!(list["reminders"], json!([]));
+    let closed = answer(&p.call_tool("list_reminders", json!({ "closed": true })));
+    assert_eq!(closed["reminders"][0]["reminder"]["state"], "done");
+}
+
+/// "Make it Friday instead" only makes sense after what was said before.
+#[test]
+fn a_turn_comes_with_what_was_said_just_before_it() {
+    let mut p = McpProcess::spawn("said-before");
+    p.initialize();
+    let said = |p: &mut McpProcess, session: &str, n: u64, text: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({ "user_message": text, "assistant_response": format!("Sure, {session}{n}."), "turn_id": n, "session_id": session }),
+        );
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        got["turns"].as_array().unwrap().clone()
+    };
+    said(
+        &mut p,
+        "a",
+        1,
+        "On May 4 2031 remind me to call the plumber.",
+    );
+    said(&mut p, "a", 2, "And how do I bleed a radiator?");
+    said(&mut p, "a", 3, "The kitchen tap drips as well.");
+    let first = said(&mut p, "b", 1, "The garden fence is green.");
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(first.iter().all(|t| t.get("before").is_none()), "{first:?}");
+    assert_eq!(first[0]["conversation"], first[1]["conversation"]);
+
+    // Those before were read already, and only the last two exchanges come.
+    let turns = said(&mut p, "a", 4, "Make it Friday instead.");
+    let before: Vec<&str> = turns[0]["before"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert_eq!(before.len(), 4, "{before:?}");
+    assert!(
+        before[0].contains("radiator") && before[2].contains("tap"),
+        "{before:?}"
+    );
+    assert!(turns[1].get("before").is_none(), "{turns:?}");
+}
+
+/// Who the user is, and apart from that only what they said they prefer.
+#[test]
+fn a_profile_is_written_once_from_facts_and_names_its_sources() {
+    let mut mcp = McpProcess::spawn("profile");
+    mcp.initialize();
+    let store = |mcp: &mut McpProcess, text: &str| {
+        let args = json!({ "content": text, "memory_type": "semantic" });
+        answer(&mcp.call_tool("store_memory", args))["id"].clone()
+    };
+    let turns = |mcp: &mut McpProcess| answer(&mcp.call_tool("get_unprocessed_turns", json!({})));
+    for text in [
+        "The user runs a bakery in Ghent.",
+        "The oven was replaced in May.",
+        "The user stayed at a hotel in Lyon.",
+        "The shop closes at six.",
+    ] {
+        store(&mut mcp, text);
+    }
+    assert!(
+        turns(&mut mcp).get("profile_facts").is_none(),
+        "too little to go by"
+    );
+    let said = store(&mut mcp, "The user said they prefer orders by mail.");
+    let got = turns(&mut mcp);
+    assert_eq!(got["profile_facts"].as_array().unwrap().len(), 5, "{got}");
+
+    let args = json!({ "profile": {
+        "about": "The user runs a bakery in Ghent.",
+        "said": [
+            { "text": "prefers orders by mail", "from": [said] },
+            { "text": "prefers hotels", "from": ["00000000-0000-0000-0000-000000000001"] },
+        ],
+    }});
+    assert!(answer(&mcp.call_tool("save_facts", args))["facts"].is_array());
+    // It is good for a day, whatever a later batch sends.
+    assert!(turns(&mut mcp).get("profile_facts").is_none());
+    let args = json!({ "profile": { "about": "Someone else." } });
+    mcp.call_tool("save_facts", args);
+
+    let printed = hook(&mcp, "session-start", json!({ "source": "startup" }));
+    assert!(
+        printed.contains(
+            "## User profile\nThe user runs a bakery in Ghent.\n\nThe user said:\n- prefers orders by mail"
+        ),
+        "{printed}"
+    );
+    assert!(!printed.contains("hotel"), "{printed}");
+    assert_eq!(printed.matches("runs a bakery").count(), 1, "{printed}");
+}
+
+/// Run a hook against the database of `mcp` and return what it printed.
+fn hook(mcp: &McpProcess, event: &str, mut payload: Value) -> String {
+    payload["session_id"] = json!("s1");
+    let mut child = Command::new(binary_path())
+        .args(["--local", "--data-dir"])
+        .arg(&mcp.data_dir)
+        .args(["hook", event])
+        .env("HOME", &mcp.data_dir)
+        .env("USERPROFILE", &mcp.data_dir)
+        .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+        .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
+        .env("MENTEDB_HOOK_RECALL_BUDGET_MS", "20000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    serde_json::to_writer(stdin, &payload).unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn what_is_in_view_is_corrected_and_not_sent_again() {
+    let mut p = McpProcess::spawn("in-view");
+    p.initialize();
+    let mut store = |args: Value| answer(&p.call_tool("store_memory", args))["id"].clone();
+    let rule = store(json!({
+        "content": "Deploys go out on Friday", "memory_type": "semantic", "scope": "always"
+    }));
+    let todo = store(json!({
+        "content": "Renew the domain", "memory_type": "semantic",
+        "remind": { "due": "2020-01-31", "expires": "2090-01-01" }
+    }));
+
+    let out = hook(&p, "session-start", json!({ "source": "startup" }));
+    assert!(out.contains("Deploys go out on Friday"), "{out}");
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "when do deploys go out" }),
+    );
+    assert!(!out.contains("Friday"), "told twice: {out}");
+    assert!(out.contains("## Reminders"), "{out}");
+    assert!(
+        out.contains("Renew the domain (due 2020-01-31 09:00)"),
+        "{out}"
+    );
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "and who does the deploys" }),
+    );
+    assert!(!out.contains("Renew the domain"), "told twice: {out}");
+    hook(&p, "stop", json!({ "last_assistant_message": "You do." }));
+
+    p.call_tool("forget_memory", json!({ "id": rule }));
+    p.call_tool("update_reminder", json!({ "id": todo, "state": "done" }));
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "so what is next for the site" }),
+    );
+    assert!(out.contains("## Corrections"), "{out}");
+    assert!(
+        out.contains("Deploys go out on Friday\\\" That no longer holds."),
+        "{out}"
+    );
+    assert!(out.contains("Renew the domain\\\" is done."), "{out}");
+    let out = hook(
+        &p,
+        "user-prompt",
+        json!({ "prompt": "fine, then the footer first" }),
+    );
+    assert!(!out.contains("## Corrections"), "told twice: {out}");
+}
+
+#[test]
+fn a_reminder_can_be_stored_moved_and_cancelled_by_hand() {
+    let mut p = McpProcess::spawn("reminder-tools");
+    p.initialize();
+    let bad = p.call_tool(
+        "store_memory",
+        json!({ "content": "Renew the domain", "memory_type": "semantic", "remind": {} }),
+    );
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+    let id = answer(&p.call_tool(
+        "store_memory",
+        json!({
+            "content": "Renew the domain", "memory_type": "semantic",
+            "remind": { "due": "2031-01-31" }
+        }),
+    ))["id"]
+        .clone();
+    let moved = answer(&p.call_tool(
+        "update_reminder",
+        json!({ "id": id, "state": "moved", "remind": { "due": "2031-02-28" } }),
+    ));
+    assert_eq!(moved["reminder"]["reminder"]["state"], "moved");
+    let due = moved["reminder"]["reminder"]["due"].as_str().unwrap();
+    assert!(due.starts_with("2031-02-28T09:00:00"), "{due}");
+    p.call_tool("update_reminder", json!({ "id": id, "state": "cancelled" }));
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    assert_eq!(list["reminders"], json!([]));
+    let none = p.call_tool(
+        "update_reminder",
+        json!({ "id": "00000000-0000-0000-0000-000000000001", "state": "done" }),
+    );
+    assert_eq!(none["result"]["isError"], true, "{none}");
+}
+
+#[test]
+fn a_suggestion_replaces_nothing_and_says_whose_word_it_is() {
+    let mut mcp = McpProcess::spawn("fact-origin");
+    mcp.initialize();
+    let turn = json!({
+        "user_message": "Our release notes are written by Marta every Friday.",
+        "assistant_response": "You could let the release script write them.",
+        "turn_id": 1,
+    });
+    mcp.call_tool("process_turn", turn);
+    let turns = answer(&mcp.call_tool("get_unprocessed_turns", json!({})))["turns"].clone();
+    let source = turns[0]["id"].as_str().expect("a stored turn").to_string();
+    let said = turns[0]["time"].as_str().unwrap();
+    let said = chrono::DateTime::parse_from_rfc3339(said).unwrap();
+    let day = said.to_utc().format("%Y-%m-%d").to_string();
+    let save = |mcp: &mut McpProcess, text: &str, by: &str, status: &str, old: Option<&str>| {
+        let fact = json!({
+            "content": text, "memory_type": "semantic", "source_turn_ids": [source],
+            "said_by": by, "status": status, "replaces_id": old,
+        });
+        let saved = mcp.call_tool("save_facts", json!({ "facts": [fact] }));
+        answer(&saved)["facts"][0].clone()
+    };
+    let look = |mcp: &mut McpProcess, saved: &Value| {
+        answer(&mcp.call_tool("search_memories", json!({ "query": saved["id"] })))
+    };
+
+    let marta = "Marta writes the release notes";
+    let stated = save(&mut mcp, marta, "user", "stated", None);
+    let old = stated["id"].as_str().unwrap().to_string();
+    let item = look(&mut mcp, &stated);
+    assert_eq!(item["date"], day.as_str(), "the day it was said");
+    assert!(item.get("note").is_none(), "the user said it: {item}");
+
+    let script = "The assistant suggested that the release script writes the notes";
+    let idea = save(&mut mcp, script, "assistant", "suggested", Some(&old));
+    assert!(idea["replaced"].is_null(), "{idea}");
+    assert!(idea["not_replaced"].is_string(), "{idea}");
+    let note = look(&mut mcp, &idea)["note"].clone();
+    assert!(note.as_str().unwrap().contains("assistant"), "{note}");
+
+    let decided = save(
+        &mut mcp,
+        "Jonas writes the release notes",
+        "user",
+        "stated",
+        Some(&old),
+    );
+    assert_eq!(decided["replaced"], old.as_str());
+    let earlier = look(&mut mcp, &decided)["earlier"].clone();
+    assert_eq!(earlier["content"], marta);
+    assert_eq!(earlier["until"], day.as_str());
+}
+
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+/// A cloud that refuses to store "Refused", answers the rest, and keeps what
+/// it was asked: (tool, arguments).
+fn cloud_that_refuses() -> (u16, Calls) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = reader.read_exact(&mut body);
+            let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let refused = req["arguments"]["content"] == "Refused";
+            let name = req["name"].as_str().unwrap_or_default().to_string();
+            log.lock().unwrap().push((name, req["arguments"].clone()));
+            let text = json!({ "stored": true, "memory_id": "cloud-id" }).to_string();
+            let answer =
+                json!({ "content": [{ "type": "text", "text": text }], "is_error": refused });
+            let answer = answer.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len(),
+            );
+        }
+    });
+    (port, seen)
+}
+
+#[test]
+fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
+    let mut p = McpProcess::spawn("sync");
+    p.initialize();
+    p.call_tool(
+        "store_memory",
+        json!({ "content": "Refused", "memory_type": "semantic" }),
+    );
+    p.call_tool(
+        "store_memory",
+        json!({
+            "content": "A standing desk was suggested", "memory_type": "semantic",
+            "said_by": "assistant", "status": "suggested",
+            "date": "2026-02-02T10:00:00Z",
+        }),
+    );
+    for (content, when) in [
+        ("Rotate the key", "2.4 is out"),
+        ("Water the plants", "back home"),
+    ] {
+        p.call_tool(
+            "store_memory",
+            json!({
+                "content": content, "memory_type": "semantic",
+                "remind": { "when": when, "moments": [format!("so, {when} at last")] },
+            }),
+        );
+    }
+    let list = answer(&p.call_tool("list_reminders", json!({})));
+    let plants = list["reminders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["content"] == "Water the plants")
+        .unwrap()["id"]
+        .clone();
+    p.call_tool("update_reminder", json!({ "id": plants, "state": "done" }));
+
+    let (port, seen) = cloud_that_refuses();
+    let sync = || {
+        let out = Command::new(binary_path())
+            .args([
+                "--data-dir",
+                p.data_dir.to_str().unwrap(),
+                "sync",
+                "--to-cloud",
+            ])
+            .env("HOME", &p.data_dir)
+            .env("USERPROFILE", &p.data_dir)
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
+            .env("MENTEDB_API_KEY", "test-key")
+            .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::mem::take(&mut *seen.lock().unwrap())
+    };
+    let calls = sync();
+    let sent = |content: &str| {
+        let found = calls.iter().find(|(_, a)| a["content"] == content);
+        found
+            .unwrap_or_else(|| panic!("{content} not in {calls:?}"))
+            .1
+            .clone()
+    };
+    let desk = sent("A standing desk was suggested");
+    assert_eq!(
+        (&desk["said_by"], &desk["status"]),
+        (&json!("assistant"), &json!("suggested"))
+    );
+    assert_eq!(desk["date"], "2026-02-02T10:00:00Z");
+    let key = sent("Rotate the key");
+    assert_eq!(key["remind"]["when"], "2.4 is out");
+    assert_eq!(key["remind"]["moments"], json!(["so, 2.4 is out at last"]));
+    // The one that is done is closed there too, and only that one.
+    let updates: Vec<&Value> = calls
+        .iter()
+        .filter(|(tool, _)| tool == "update_reminder")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(updates, [&json!({ "id": "cloud-id", "state": "done" })]);
+
+    // Only what was refused is sent again.
+    let again = sync();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].1["content"], "Refused");
+    let refused = p.call_tool(
+        "store_memory",
+        json!({ "content": "x y z", "memory_type": "semantic", "date": "last week" }),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
 }

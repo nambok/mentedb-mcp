@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_cognitive, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Record a negative experience (pain signal) so MenteDB can warn when similar contexts arise."
+        description = "Record something that went wrong, with trigger keywords. process_turn returns a warning when a later message contains them."
     )]
     async fn record_pain(
         &self,
@@ -44,7 +44,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Scan content for knowledge gaps — entities referenced but not present in memory."
+        description = "Scan text for names that are not registered or listed in known_entities. Does not search stored memories."
     )]
     async fn detect_phantoms(
         &self,
@@ -178,7 +178,13 @@ impl MenteDbServer {
             }
         }
 
-        let pairs = self.db.detect_interference(&memories);
+        let pairs = match req.similarity_threshold {
+            None => self.db.detect_interference(&memories),
+            Some(t) if (0.0..=1.0).contains(&t) => {
+                mentedb_cognitive::InterferenceDetector::new(t).detect_interference(&memories)
+            }
+            Some(_) => return error_result("similarity_threshold must be from 0.0 to 1.0"),
+        };
         let items: Vec<serde_json::Value> = pairs
             .iter()
             .map(|p| {
@@ -198,7 +204,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Register an entity for phantom memory detection. Phantom memories represent knowledge gaps the agent should fill."
+        description = "Mark a name as known, so detect_phantoms stops reporting it. Stores no memory."
     )]
     async fn register_entity(
         &self,

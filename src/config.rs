@@ -8,7 +8,7 @@ pub fn resolve_data_dir(raw: &str) -> PathBuf {
     if raw.starts_with('~')
         && let Some(home) = dirs_home()
     {
-        return home.join(raw.trim_start_matches("~/"));
+        return home.join(raw[1..].trim_start_matches(['/', '\\']));
     }
     PathBuf::from(raw)
 }
@@ -161,47 +161,99 @@ pub fn load_accounts(config_dir: &Path) -> anyhow::Result<AccountsConfig> {
     AccountsConfig::from_json_str(&raw)
 }
 
-/// Server configuration parsed from CLI arguments and environment.
+/// A language model the user configured for background enrichment.
+#[cfg(feature = "local")]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmConfig {
+    pub provider: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// Never print the key, not even in a debug log.
+#[cfg(feature = "local")]
+impl std::fmt::Debug for LlmConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConfig")
+            .field("provider", &self.provider)
+            .field("api_key", &self.api_key.as_ref().map(|_| "set"))
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+#[cfg(feature = "local")]
+impl LlmConfig {
+    /// The configured model, or None when no provider was chosen. A key in the
+    /// environment never chooses one.
+    pub fn new(provider: &str, api_key: Option<String>, model: Option<String>) -> Option<Self> {
+        let provider = provider.trim().to_lowercase();
+        if provider.is_empty() || provider == "mock" {
+            return None;
+        }
+        let api_key = api_key
+            .filter(|k| !k.is_empty())
+            .or_else(|| Self::vendor_key(&provider));
+        Some(Self {
+            provider,
+            api_key,
+            model: model.filter(|m| !m.is_empty()),
+        })
+    }
+
+    /// OPENAI_API_KEY is for OpenAI. It used to stand in for every provider,
+    /// which sent it to the others.
+    fn vendor_key(provider: &str) -> Option<String> {
+        if provider != "openai" {
+            return None;
+        }
+        std::env::var("OPENAI_API_KEY")
+            .ok()
+            .filter(|k| !k.is_empty())
+    }
+
+    pub fn extraction(&self) -> Result<mentedb_extraction::ExtractionConfig, String> {
+        use mentedb_extraction::ExtractionConfig;
+        let key = || {
+            self.api_key.clone().ok_or_else(|| {
+                format!("No API key for {}. Set MENTEDB_LLM_API_KEY.", self.provider)
+            })
+        };
+        let mut config = match self.provider.as_str() {
+            "openai" => ExtractionConfig::openai(key()?),
+            "anthropic" => ExtractionConfig::anthropic(key()?),
+            "ollama" => ExtractionConfig::ollama(),
+            other => {
+                return Err(format!(
+                    "Unknown provider: {other}. Use openai, anthropic, ollama, or mock."
+                ));
+            }
+        };
+        if let Some(model) = &self.model {
+            config.model = model.clone();
+        }
+        // Honor MENTEDB_LLM_MAX_OUTPUT_TOKENS / MENTEDB_LLM_EFFORT /
+        // MENTEDB_LLM_TIMEOUT_SECS, the knobs the engine's errors point to.
+        Ok(config.with_output_env())
+    }
+}
+
+/// Settings of the process that owns the local database.
 #[cfg(feature = "local")]
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Path to the MenteDB data directory.
     pub data_dir: PathBuf,
-    /// Embedding vector dimension.
+    /// Dimension of the hash embeddings tests run on.
     pub embedding_dim: usize,
-    /// Default LLM provider for extraction (e.g. "mock", "openai", "anthropic", "ollama").
-    pub llm_provider: String,
-    /// Optional API key for the LLM provider.
-    pub llm_api_key: Option<String>,
-    /// Optional model name override for the LLM provider.
-    pub llm_model: Option<String>,
-    /// Expose all tools (for power users). Default: false (only essential tools).
-    pub full_tools: bool,
-}
-
-#[cfg(feature = "local")]
-impl ServerConfig {
-    pub fn new(
-        data_dir: PathBuf,
-        embedding_dim: usize,
-        llm_provider: String,
-        llm_api_key: Option<String>,
-        llm_model: Option<String>,
-        full_tools: bool,
-    ) -> Self {
-        Self {
-            data_dir,
-            embedding_dim,
-            llm_provider,
-            llm_api_key,
-            llm_model,
-            full_tools,
-        }
-    }
+    /// Language model for enrichment, if the user configured one.
+    pub llm: Option<LlmConfig>,
 }
 
 fn dirs_home() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
+    crate::home_dir().map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -395,6 +447,32 @@ mod tests {
             load_accounts(dir.path()).unwrap(),
             AccountsConfig::default()
         );
+    }
+
+    #[cfg(feature = "local")]
+    #[test]
+    fn a_provider_only_gets_its_own_key() {
+        // The only test in this binary that sets this variable.
+        unsafe { std::env::set_var("OPENAI_API_KEY", "openai-key") };
+        assert!(LlmConfig::new("mock", None, None).is_none());
+        assert!(LlmConfig::new("", None, None).is_none());
+        let openai = LlmConfig::new("openai", None, None).unwrap();
+        assert_eq!(openai.api_key.as_deref(), Some("openai-key"));
+        for other in ["anthropic", "ollama"] {
+            assert_eq!(LlmConfig::new(other, None, None).unwrap().api_key, None);
+        }
+        let given = LlmConfig::new("Anthropic", Some("own".into()), Some("m".into())).unwrap();
+        let extraction = given.extraction().unwrap();
+        assert_eq!(extraction.api_key.as_deref(), Some("own"));
+        assert_eq!(extraction.model, "m");
+        assert!(
+            LlmConfig::new("anthropic", None, None)
+                .unwrap()
+                .extraction()
+                .is_err()
+        );
+        assert!(!format!("{given:?}").contains("own"));
+        unsafe { std::env::remove_var("OPENAI_API_KEY") };
     }
 
     #[test]

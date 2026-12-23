@@ -1,15 +1,35 @@
 use super::*;
 
+/// Tools that leave the database as it is.
+const READ_ONLY_TOOLS: [&str; 14] = [
+    "search_memories",
+    "get_memory",
+    "recall_memory",
+    "get_unprocessed_turns",
+    "assemble_context",
+    "get_stats",
+    "get_related",
+    "find_path",
+    "get_subgraph",
+    "find_contradictions",
+    "detect_interference",
+    "check_stream",
+    "predict_topics",
+    "get_cognitive_state",
+];
+
 #[rmcp::tool_handler(router = self.tool_router)]
 impl ServerHandler for MenteDbServer {
     fn get_info(&self) -> InitializeResult {
         let mut instructions = String::from(
-            "MenteDB gives you persistent memory across sessions. You have 4 tools:\n\
+            "MenteDB gives you persistent memory across sessions. Start with these tools:\n\
              \n\
-             1. process_turn — Call on EVERY turn. Pass user_message + assistant_response (can be empty). Returns past context, stores the turn, detects contradictions.\n\
-             2. store_memory — Save important facts (preferences, decisions, corrections). Add type + tags. Use scope: 'always' for critical rules that must be surfaced every turn (e.g. 'never do X').\n\
-             3. search_memories — Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
-             4. forget_memory — Delete a memory when the user asks to forget.\n\
+             1. process_turn: Call on EVERY turn. Pass user_message + assistant_response (can be empty). Returns past context, stores the turn, reports contradictions.\n\
+             2. store_memory: Save important facts (preferences, decisions, corrections). Add type + tags. Use scope: 'always' for critical rules that must be surfaced every turn (e.g. 'never do X').\n\
+             3. search_memories: Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
+             4. forget_memory: Delete a memory when the user asks to forget.\n\
+             5. list_reminders, update_reminder: What the user wants to be reminded of, saved with store_memory and remind. Mark one done once the thing itself is done, not when you brought it up.\n\
+             6. get_unprocessed_turns and save_facts: only when asked to organize memories. Read a batch of stored turns, save the lasting facts in them.\n\
              \n\
              SCOPE: Set scope: 'always' for hard rules/constraints the user wants enforced every turn. Default 'contextual' is retrieved by similarity.\n\
              ACTION RULES: when the user states a rule about HOW to perform a class of action (commit message style, PR format, push policy), tag it trigger:<action> in lowercase kebab case: trigger:git-commit, trigger:pr-create, trigger:git-push. These surface automatically right before that action runs, so do NOT also mark them scope: 'always'.\n\
@@ -17,12 +37,16 @@ impl ServerHandler for MenteDbServer {
              QUALITY: One fact per memory. Self-contained. Include project context. Under 200 words. Don't store chitchat, temp info, or large code blocks.\n\
              USE THE CONTEXT: process_turn returns summaries with IDs. Reference them. Call search_memories(id) for full text.\n\
              If pain_warnings are returned, WARN the user. If contradictions > 0, flag it.\n\
-              RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.",
+             RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.",
         );
+
+        if !self.tool_router.has_route("process_turn") {
+            instructions = crate::instructions_with_hooks(&instructions);
+        }
 
         if self.using_hash_fallback {
             instructions.push_str(
-                "\n\nWARNING: Embedding model failed to load. Using hash-based fallback. \
+                "\n\nWARNING: Running on test embeddings. \
                  Search results and context retrieval may be unreliable.",
             );
         }
@@ -35,9 +59,29 @@ impl ServerHandler for MenteDbServer {
         )
         .with_server_info(Implementation::new(
             "mentedb-mcp",
-            env!("CARGO_PKG_VERSION"),
+            crate::version::current(),
         ))
         .with_instructions(&instructions)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let _busy = self.activity.begin();
+        if let Some(daemon) = &self.daemon {
+            crate::daemon::settle(daemon).await;
+        }
+        let reads_only = READ_ONLY_TOOLS.contains(&request.name.as_ref());
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let result = crate::daemon::apart(self.tool_router.call(call)).await;
+        // The index and the graph reach the disk on flush. Without it a killed
+        // daemon would lose what this call was just told is stored.
+        if !reads_only && let Err(e) = self.db.flush() {
+            tracing::warn!(error = %e, "flush after a tool call failed");
+        }
+        result
     }
 
     async fn list_resources(
@@ -133,6 +177,10 @@ impl MenteDbServer {
                 json!({ "name": "write_inference", "description": "Write-time contradiction and edge detection" }),
                 json!({ "name": "register_entity", "description": "Register entity for phantom detection" }),
                 json!({ "name": "get_cognitive_state", "description": "Full cognitive state snapshot" }),
+                json!({ "name": "get_unprocessed_turns", "description": "Stored turns not yet turned into facts" }),
+                json!({ "name": "save_facts", "description": "Save facts taken from stored turns" }),
+                json!({ "name": "list_reminders", "description": "What the user asked to be reminded of" }),
+                json!({ "name": "update_reminder", "description": "Mark a reminder done, cancelled, moved or waiting" }),
                 json!({ "name": "get_stats", "description": "Database statistics" }),
                 json!({ "name": "process_turn", "description": "Process a conversation turn. Stores new memories and returns relevant context from past conversations. MUST be called every turn." }),
             ];

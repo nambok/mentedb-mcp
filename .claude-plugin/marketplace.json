@@ -1,11 +1,20 @@
 {
   "name": "mentedb",
-  "owner": { "name": "MenteDB", "url": "https://mentedb.com" },
+  "description": "Memory for Claude from MenteDB: hosted, or private on your own machine.",
+  "owner": {
+    "name": "MenteDB",
+    "url": "https://mentedb.com"
+  },
   "plugins": [
     {
       "name": "mentedb",
       "source": "./plugin",
-      "description": "Persistent memory for Claude: recall before answering, capture after, contradictions detected, survives compaction."
+      "description": "Persistent memory for Claude: recall before answering, capture after, changed facts replaced, survives compaction."
+    },
+    {
+      "name": "mentedb-local",
+      "source": "./plugin-local",
+      "description": "Private memory for Claude Code that runs on your own machine. No account and no API key."
     }
   ]
 }

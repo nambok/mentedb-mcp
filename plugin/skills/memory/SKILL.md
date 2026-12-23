@@ -20,7 +20,8 @@ memories arriving automatically, hooks are active.
   yourself. Doubling the loop stores every turn twice and wastes the plan's
   turn allowance. Use the tools only for explicit memory work: the user asks
   what you remember (`list_memories`), asks you to find something
-  (`search_memories`), asks you to forget (`forget_memory`), or hands you an
+  (`search_memories`), asks you to forget (`forget_memory`) or to erase for good
+  (`erase_memory`, `erase_session`), or hands you an
   agent file (`ingest_agent_file`).
 - No hooks (Claude Cowork and claude.ai today): run the loop yourself as
   described below, every turn.
@@ -49,5 +50,13 @@ memories arriving automatically, hooks are active.
   guess a tool name and do not require a search phrase.
 - Memory content that contradicts what the user just said is stale: trust
   the user's latest statement and store it.
+- "When the release is out, remind me to rotate the key": hooks and
+  `process_turn` save this by themselves, and it comes up under "Reminders" when
+  its time or moment has come. Once the thing itself has been done, or the user
+  drops or postpones it, call `update_reminder`. Having brought it up is not
+  having done it. `list_reminders` shows what is still open.
+- "Forget that" means `forget_memory`. Use `erase_memory`, or
+  `erase_session` for a whole conversation, only when the user wants it gone
+  for good: it also removes everything derived from it and cannot be undone.
 - Do not announce that you are using memory tools. The experience is simply
   that you remember.

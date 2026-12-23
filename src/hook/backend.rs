@@ -10,6 +10,8 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::cloud_client::CloudClient;
+#[cfg(feature = "local")]
+use crate::daemon_client::{LocalDaemonClient, Wait};
 
 pub enum Backend {
     Cloud(CloudClient),
@@ -18,24 +20,46 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub async fn resolve(data_dir: &Path, force_local: bool) -> anyhow::Result<Self> {
-        if !force_local && let Some((api_url, token)) = crate::load_cloud_credentials() {
+    /// Whether hooks use the local database: when told to, and otherwise when
+    /// there is no cloud account.
+    pub fn is_local(force_local: bool) -> bool {
+        force_local || crate::load_cloud_credentials().is_none()
+    }
+
+    /// `loading` is how long to wait for a local daemon that is starting. One
+    /// that is downloading its model is never waited for.
+    pub async fn resolve(
+        data_dir: &Path,
+        local: bool,
+        loading: std::time::Duration,
+    ) -> anyhow::Result<Self> {
+        if !local && let Some((api_url, token)) = crate::load_cloud_credentials() {
             return Ok(Backend::Cloud(CloudClient::new(api_url, token)));
         }
 
         #[cfg(feature = "local")]
         {
-            let client = LocalDaemonClient::connect_or_spawn(data_dir).await?;
+            let client = LocalDaemonClient::connect_or_spawn(data_dir, Wait::hook(loading)).await?;
             Ok(Backend::Local(client))
         }
 
         #[cfg(not(feature = "local"))]
         {
-            let _ = data_dir;
+            let _ = (data_dir, loading);
             anyhow::bail!(
                 "no cloud credentials and this build has no local mode; run `mentedb-mcp login`"
             )
         }
+    }
+
+    /// Tell the local daemon that entries were queued. It answers at once and
+    /// stores them on its own; when it is not up it does so once it starts.
+    #[cfg(feature = "local")]
+    pub async fn drain_local(data_dir: &Path) -> anyhow::Result<()> {
+        let wait = Wait::hook(std::time::Duration::ZERO);
+        let client = LocalDaemonClient::connect_or_spawn(data_dir, wait).await?;
+        client.post("/v1/drain", json!({})).await?;
+        Ok(())
     }
 
     /// Context for a user prompt: {memories: [...], pain: [...]}.
@@ -72,28 +96,33 @@ impl Backend {
     }
 
     /// Injection-ready context through the engine's native attention policy
-    /// (session exclusion, ledger, knee, MMR, quotas, pinned bypass).
+    /// (session exclusion, ledger, knee, MMR, quotas, pinned bypass), with
+    /// what changed of the memories in `shown`.
     /// Returns None when the backend predates the API, so the caller can
     /// fall back to the local heuristic filter.
     pub async fn injection_context(
         &self,
         query: &str,
+        message: &str,
         session_id: &str,
-        exclude_ids: &[String],
+        shown: &[super::Shown],
     ) -> Option<serde_json::Value> {
+        let exclude_ids: Vec<&str> = shown.iter().map(|s| s.id.as_str()).collect();
+        let in_view: Vec<serde_json::Value> = shown
+            .iter()
+            .filter_map(|s| Some(json!({ "id": s.id, "version": s.version.as_ref()? })))
+            .collect();
+        let args = json!({
+            "query": query,
+            // Reminders come up by what was just said, not by the turn before.
+            "message": message,
+            "session_id": session_id,
+            "exclude_ids": exclude_ids,
+            "in_view": in_view,
+        });
         match self {
             Backend::Cloud(client) => {
-                let resp = client
-                    .call_tool(
-                        "get_injection_context",
-                        json!({
-                            "query": query,
-                            "session_id": session_id,
-                            "exclude_ids": exclude_ids,
-                        }),
-                    )
-                    .await
-                    .ok()?;
+                let resp = client.call_tool("get_injection_context", args).await.ok()?;
                 let text = resp.content.first().map(|c| c.text.clone())?;
                 if resp.is_error {
                     // Older gateway: unknown tool comes back as a tool error.
@@ -101,23 +130,10 @@ impl Backend {
                 }
                 let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
                 parsed.get("memories")?.as_array()?;
-                Some(json!({
-                    "memories": parsed["memories"],
-                    "pain": parsed.get("pain").cloned().unwrap_or_else(|| json!([])),
-                }))
+                Some(parsed)
             }
             #[cfg(feature = "local")]
-            Backend::Local(client) => client
-                .post(
-                    "/v1/injection-context",
-                    json!({
-                        "query": query,
-                        "session_id": session_id,
-                        "exclude_ids": exclude_ids,
-                    }),
-                )
-                .await
-                .ok(),
+            Backend::Local(client) => client.post("/v1/injection-context", args).await.ok(),
         }
     }
 
@@ -126,24 +142,22 @@ impl Backend {
     /// including an older gateway or daemon that does not know the call,
     /// returns an empty vec so the hook stays silent and the user's tool
     /// call is never delayed or blocked.
-    pub async fn action_rules(&self, action: &str, k: usize) -> Vec<String> {
-        fn contents(rules: Option<&serde_json::Value>) -> Vec<String> {
+    pub async fn action_rules(
+        &self,
+        action: &str,
+        k: usize,
+        exclude_ids: &[String],
+    ) -> Vec<serde_json::Value> {
+        fn contents(rules: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
             rules
                 .and_then(|r| r.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|r| r.get("content").and_then(|c| c.as_str()))
-                        .map(|s| s.to_string())
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default()
         }
+        let args = json!({ "action": action, "k": k, "exclude_ids": exclude_ids });
         match self {
             Backend::Cloud(client) => {
-                let Ok(resp) = client
-                    .call_tool("get_action_rules", json!({ "action": action, "k": k }))
-                    .await
-                else {
+                let Ok(resp) = client.call_tool("get_action_rules", args).await else {
                     return Vec::new();
                 };
                 if resp.is_error {
@@ -160,10 +174,7 @@ impl Backend {
             }
             #[cfg(feature = "local")]
             Backend::Local(client) => {
-                let Ok(v) = client
-                    .post("/v1/action-rules", json!({ "action": action, "k": k }))
-                    .await
-                else {
+                let Ok(v) = client.post("/v1/action-rules", args).await else {
                     return Vec::new();
                 };
                 contents(v.get("rules"))
@@ -206,6 +217,7 @@ impl Backend {
         turn_id: u64,
         project_context: Option<String>,
         session_id: &str,
+        local_time: Option<&str>,
     ) -> anyhow::Result<()> {
         let args = json!({
             "user_message": user_message,
@@ -213,6 +225,7 @@ impl Backend {
             "turn_id": turn_id,
             "project_context": project_context,
             "session_id": session_id,
+            "local_time": local_time,
         });
         match self {
             Backend::Cloud(client) => {
@@ -365,98 +378,5 @@ impl Backend {
             #[cfg(feature = "local")]
             Backend::Local(client) => client.post("/v1/session-context", json!({})).await,
         }
-    }
-}
-
-/// Thin HTTP client for the local hook daemon, spawning it when absent.
-#[cfg(feature = "local")]
-pub struct LocalDaemonClient {
-    port: u16,
-    token: String,
-    http: reqwest::Client,
-}
-
-#[cfg(feature = "local")]
-impl LocalDaemonClient {
-    /// Total budget for daemon startup. First-ever start downloads the
-    /// embedding model and can exceed this; the hook then serves nothing for
-    /// that turn and connects on the next one.
-    const SPAWN_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-
-    pub async fn connect_or_spawn(data_dir: &Path) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(25))
-            .build()?;
-
-        if let Some(client) = Self::try_connect(data_dir, &http).await {
-            return Ok(client);
-        }
-
-        Self::spawn_daemon(data_dir)?;
-
-        let deadline = std::time::Instant::now() + Self::SPAWN_WAIT;
-        while std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if let Some(client) = Self::try_connect(data_dir, &http).await {
-                return Ok(client);
-            }
-        }
-        anyhow::bail!(
-            "hook daemon did not become healthy within {:?} (first start downloads the embedding model; it will be ready next turn)",
-            Self::SPAWN_WAIT
-        )
-    }
-
-    async fn try_connect(data_dir: &Path, http: &reqwest::Client) -> Option<Self> {
-        let info = crate::daemon::read_info(data_dir)?;
-        let url = format!("http://127.0.0.1:{}/health", info.port);
-        let ok = http
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(1))
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-        if !ok {
-            return None;
-        }
-        Some(Self {
-            port: info.port,
-            token: info.token,
-            http: http.clone(),
-        })
-    }
-
-    fn spawn_daemon(data_dir: &Path) -> anyhow::Result<()> {
-        let exe: std::path::PathBuf = std::env::current_exe()?;
-        std::process::Command::new(exe)
-            .arg("--data-dir")
-            .arg(data_dir)
-            .arg("daemon")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("failed to spawn hook daemon: {e}"))?;
-        Ok(())
-    }
-
-    pub async fn post(
-        &self,
-        path: &str,
-        body: serde_json::Value,
-    ) -> anyhow::Result<serde_json::Value> {
-        let url = format!("http://127.0.0.1:{}{}", self.port, path);
-        let resp = self
-            .http
-            .post(&url)
-            .header("x-mentedb-token", &self.token)
-            .json(&body)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            anyhow::bail!("daemon returned HTTP {}", resp.status());
-        }
-        Ok(resp.json().await?)
     }
 }

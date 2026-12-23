@@ -1,0 +1,33 @@
+{
+  "name": "mentedb-local",
+  "description": "Private memory for Claude Code that runs on your own machine. Recalls what matters before each reply and saves what it learns after. No account and no API key.",
+  "version": "0.1.0",
+  "author": {
+    "name": "MenteDB",
+    "url": "https://mentedb.com"
+  },
+  "homepage": "https://mentedb.com/docs/local",
+  "repository": "https://github.com/nambok/mentedb-mcp",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "recall",
+    "local",
+    "private",
+    "mcp"
+  ],
+  "network": {
+    "hosts": [
+      "registry.npmjs.org",
+      "huggingface.co"
+    ]
+  },
+  "userConfig": {
+    "claude_facts": {
+      "type": "boolean",
+      "title": "Let Claude organize memories",
+      "description": "Claude turns saved turns into short facts during your sessions. This uses your Claude plan or API key. Turn it off and it happens only when you ask.",
+      "default": true
+    }
+  }
+}

@@ -3,7 +3,7 @@ use super::*;
 #[rmcp::tool_router(router = tool_router_memory, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Store an important fact, preference, decision, or correction. Use types: semantic (facts), procedural (how-to), correction (fixes), anti_pattern (mistakes to avoid). Add tags for retrieval. For rules about HOW to perform an action (commit style, PR format), add a trigger:<action> tag (trigger:git-commit, trigger:pr-create) so the rule surfaces right before that action runs."
+        description = "Store an important fact, preference, decision, or correction. Use types: semantic (facts), procedural (how-to), correction (fixes), anti_pattern (mistakes to avoid). Add tags for retrieval. For rules about HOW to perform an action (commit style, PR format), add a trigger:<action> tag (trigger:git-commit, trigger:pr-create) so the rule surfaces right before that action runs. When the user asks to be reminded of something, say when in remind."
     )]
     async fn store_memory(
         &self,
@@ -36,6 +36,27 @@ impl MenteDbServer {
             None => Uuid::nil(),
         };
         let mut node = MemoryNode::new(AgentId(agent_id), memory_type, req.content, embedding);
+
+        if let Some(date) = req.date.as_deref().filter(|d| !d.trim().is_empty()) {
+            match super::reminders::past_time(date) {
+                Ok(at) => node.created_at = at.min(node.created_at),
+                Err(e) => return error_result(&e),
+            }
+        }
+        node.situations = super::facts::situations(&req.situations);
+        if let Some(remind) = &req.remind {
+            match super::reminders::intention(remind) {
+                Ok((intention, moments)) => {
+                    node.intention = Some(intention);
+                    node.situations = moments;
+                }
+                Err(e) => return error_result(&e),
+            }
+        }
+        node.provenance = Some(Provenance::new(SourceKind::Mcp, node.agent_id).with_origin(
+            req.said_by.as_deref().and_then(Speaker::parse),
+            req.status.as_deref().and_then(Status::parse),
+        ));
 
         let mut tags = req.tags.unwrap_or_default();
         // Scope tag: 'always' memories are surfaced on every process_turn.
@@ -75,11 +96,16 @@ impl MenteDbServer {
 
         let id = node.id;
         let db = &*self.db;
-        match db.store(node) {
-            Ok(()) => {
-                tracing::info!(id = %id, memory_type = %req.memory_type, "memory stored");
+        match db.store_with_outcome(node) {
+            Ok(outcome) => {
+                let id = stored_id(id, &outcome);
+                let status = match outcome {
+                    StoreOutcome::Stored => "stored",
+                    StoreOutcome::Duplicate { .. } => "duplicate",
+                };
+                tracing::info!(id = %id, memory_type = %req.memory_type, status, "memory stored");
                 Ok(CallToolResult::success(vec![ContentBlock::text(
-                    json!({ "id": id.to_string(), "status": "stored" }).to_string(),
+                    json!({ "id": id.to_string(), "status": status }).to_string(),
                 )]))
             }
             Err(e) => {
@@ -90,7 +116,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Recall a specific memory by its UUID. Returns the memory content, type, metadata, and timestamps."
+        description = "Get one memory by UUID. Same as get_memory; use search_memories to look something up by topic."
     )]
     async fn recall_memory(
         &self,
@@ -121,7 +147,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Search memories by semantic similarity, or get full content of a specific memory by UUID. Use when you need to look up what you know about a topic, or to get the full text of a truncated context entry."
+        description = "Search memories by meaning and keyword, or pass a memory UUID to get its full text. Use to look up a topic, or to read a shortened context entry in full."
     )]
     async fn search_memories(
         &self,
@@ -131,16 +157,17 @@ impl MenteDbServer {
         if let Ok(uuid) = Uuid::parse_str(req.query.trim()) {
             let db = &*self.db;
             if let Ok(Some(mem)) = find_memory_by_id(db, uuid) {
+                let mut item = json!({
+                    "id": uuid.to_string(),
+                    "content": mem.memory.content,
+                    "memory_type": format!("{:?}", mem.memory.memory_type),
+                    "tags": mem.memory.tags,
+                    "salience": mem.memory.salience,
+                    "created_at": mem.memory.created_at,
+                });
+                add_history(db, &mem.memory, &mut item);
                 return Ok(CallToolResult::success(vec![ContentBlock::text(
-                    json!({
-                        "id": uuid.to_string(),
-                        "content": mem.memory.content,
-                        "memory_type": format!("{:?}", mem.memory.memory_type),
-                        "tags": mem.memory.tags,
-                        "salience": mem.memory.salience,
-                        "created_at": mem.memory.created_at,
-                    })
-                    .to_string(),
+                    item.to_string(),
                 )]));
             } else {
                 return error_result(&format!("Memory not found: {uuid}"));
@@ -170,7 +197,15 @@ impl MenteDbServer {
         let db = &*self.db;
         // Fetch extra candidates when filtering by type since some will be excluded
         let fetch_k = if type_filter.is_some() { k * 3 } else { k };
-        match db.recall_similar(&embedding, fetch_k) {
+        match db.recall_hybrid_at(
+            &embedding,
+            Some(&req.query),
+            fetch_k,
+            super::hook_support::now_us(),
+            None,
+            None,
+            None,
+        ) {
             Ok(results) => {
                 tracing::info!(query = %req.query, k = k, results = results.len(), "search completed");
                 let mut items: Vec<serde_json::Value> = Vec::new();
@@ -186,14 +221,16 @@ impl MenteDbServer {
                         } else {
                             *score
                         };
-                        items.push(json!({
+                        let mut item = json!({
                             "id": id.to_string(),
                             "score": boosted_score,
                             "content": mem.memory.content,
                             "memory_type": format!("{:?}", mem.memory.memory_type),
                             "tags": mem.memory.tags,
                             "salience": mem.memory.salience,
-                        }));
+                        });
+                        add_history(db, &mem.memory, &mut item);
+                        items.push(item);
                     } else {
                         if type_filter.is_some() {
                             continue;
@@ -251,7 +288,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete a memory by ID. Use when the user asks to forget something."
+        description = "Delete one memory by ID when the user asks to forget it. If a fact only changed, store the new one instead."
     )]
     async fn forget_memory(
         &self,

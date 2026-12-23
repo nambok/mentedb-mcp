@@ -329,13 +329,18 @@ impl Backend {
         }
     }
 
-    /// Session-start context: {profile, always: [...]}.
-    pub async fn session_context(&self) -> anyhow::Result<serde_json::Value> {
+    /// Session-start context: {profile, always: [...], said: [...]}. `compacted`
+    /// names the session when its conversation was just replaced by a summary.
+    pub async fn session_context(
+        &self,
+        compacted: Option<&str>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let args = compacted.map_or_else(|| json!({}), |s| json!({ "compacted": s }));
         match self {
             Backend::Cloud(client) => {
                 // Prefer the dedicated tool: it returns scope:always memories
                 // deterministically instead of hoping a search matches them.
-                if let Ok(resp) = client.call_tool("get_session_context", json!({})).await {
+                if let Ok(resp) = client.call_tool("get_session_context", args).await {
                     let text = resp
                         .content
                         .first()
@@ -376,7 +381,7 @@ impl Backend {
                 Ok(json!({ "profile": null, "always": always }))
             }
             #[cfg(feature = "local")]
-            Backend::Local(client) => client.post("/v1/session-context", json!({})).await,
+            Backend::Local(client) => client.post("/v1/session-context", args).await,
         }
     }
 }

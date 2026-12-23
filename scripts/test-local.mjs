@@ -642,6 +642,26 @@ async function steps() {
     const asked = await hook("user-prompt", { session_id: "f9", prompt: "Who owns the billing service?" });
     assert.match(asked.out, /Dana owns the billing service/);
 
+    // What the user said in a conversation comes back when a summary replaces
+    // it: there, not elsewhere, and not what somebody else said.
+    await turn("long", "Keep the billing changelog in French, always.", "Noted. I suggest weekly releases.");
+    const long = (await a.call("get_unprocessed_turns", { limit: 50 })).turns.find((t) => t.text.includes("in French"));
+    const heard = { memory_type: "procedural", source_turn_ids: [long.id], status: "stated" };
+    const rules = await a.call("save_facts", {
+      facts: [
+        { ...heard, content: "The billing changelog is kept in French.", said_by: "user" },
+        { ...heard, content: "Billing is released weekly.", said_by: "assistant" },
+      ],
+      processed_turn_ids: [long.id],
+    });
+    assert.ok(!rules.error, rules.error);
+    const begin = async (session_id, source) => (await hook("session-start", { session_id, source })).out;
+    const back = await begin("long", "compact");
+    assert.match(back, /before it was summarized[^]*kept in French/);
+    assert.doesNotMatch(back, /released weekly/);
+    assert.doesNotMatch(await begin("long", "resume"), /kept in French/);
+    assert.doesNotMatch(await begin("short", "compact"), /kept in French/);
+
     // Killed after the batch was accepted: the next start finishes it.
     process.kill(info().pid, "SIGKILL");
     const rest = again.turns.filter((t) => ![billing.id, quoted.id].includes(t.id));

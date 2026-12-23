@@ -431,13 +431,21 @@ async fn run_turn(server: &MenteDbServer, req: TurnRequest) -> anyhow::Result<se
     Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text })))
 }
 
+#[derive(Deserialize)]
+struct SessionContextRequest {
+    /// A session whose conversation was just replaced by a summary.
+    #[serde(default)]
+    compacted: Option<String>,
+}
+
 async fn session_context(
     State(state): State<DaemonState>,
     headers: HeaderMap,
+    Json(req): Json<SessionContextRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let server = state.server(&headers)?;
     settle(&state).await;
-    Ok(Json(server.hook_session_context()))
+    Ok(Json(server.hook_session_context(req.compacted.as_deref())))
 }
 
 #[derive(Deserialize)]

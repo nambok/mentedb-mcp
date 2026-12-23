@@ -529,6 +529,19 @@ fn pre_tool_use_injects_action_rules_before_commit() {
     let out = commit(serde_json::json!({ "cwd": "/tmp/myproj" }));
     assert!(out.contains("Co-Authored-By"), "lost at compaction: {out}");
 
+    // That a command ran before is no rule for running it again.
+    let bench = serde_json::json!({
+        "session_id": "sess-bench",
+        "tool_name": "Bash",
+        "tool_input": { "command": "make benchmark-report" },
+        "cwd": "/tmp/myproj",
+    });
+    run_hook(dir.path(), "post-tool-use", &bench);
+    let mut later = bench.clone();
+    later["session_id"] = "sess-later".into();
+    let out = run_hook(dir.path(), "pre-tool-use", &later);
+    assert!(out.trim().is_empty(), "a log shown as a rule: {out}");
+
     // A clearly unrelated action surfaces no governing rule. (Fine
     // distinctions between sibling commands, git log vs git commit, are
     // embedder-quality dependent and covered deterministically by the engine's

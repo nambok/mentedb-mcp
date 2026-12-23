@@ -807,6 +807,11 @@ async fn open_database(data_dir: &Path) -> anyhow::Result<Option<mentedb::MenteD
             enabled: true,
             ..mentedb::EnrichmentConfig::default()
         },
+        // Before an action only what governs it is shown, never what happened:
+        // a log of the same command run before is always the nearest match, and
+        // is no rule. Many such logs surround a rule, so look further for it.
+        action_type_weights: [0.0, 0.5, 1.0, 1.0, 0.7, 1.0],
+        action_overfetch: 25,
         ..mentedb::CognitiveConfig::default()
     };
     let deadline = Instant::now() + Duration::from_secs(30);

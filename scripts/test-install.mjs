@@ -263,8 +263,12 @@ class Computer {
     };
   }
   async off() {
-    const i = this.daemon;
-    if (i) try { process.kill(i.pid, "SIGTERM"); } catch {}
+    // With two folders of memories there are two of them.
+    for (const folder of new Set([this.data, this.database || this.data])) {
+      try {
+        process.kill(read(path.join(folder, "daemon.json")).pid, "SIGTERM");
+      } catch {}
+    }
   }
 }
 

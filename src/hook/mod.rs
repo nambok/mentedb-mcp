@@ -166,6 +166,28 @@ fn strip_system_blocks(prompt: &str) -> String {
     SYSTEM_BLOCK.replace_all(prompt, "").trim().to_string()
 }
 
+/// What two searches for one prompt found, each memory and each correction
+/// once, the first search's before the second's.
+fn both(mut first: serde_json::Value, second: serde_json::Value) -> serde_json::Value {
+    for key in ["memories", "corrections", "pain"] {
+        let Some(more) = second[key].as_array() else {
+            continue;
+        };
+        let mut all = first[key].as_array().cloned().unwrap_or_default();
+        for item in more {
+            let known = |seen: &serde_json::Value| match item.get("id") {
+                Some(id) => seen.get("id") == Some(id),
+                None => seen == item,
+            };
+            if !all.iter().any(known) {
+                all.push(item.clone());
+            }
+        }
+        first[key] = all.into();
+    }
+    first
+}
+
 fn state_path(data_dir: &Path, session_id: &str) -> PathBuf {
     let safe: String = session_id
         .chars()
@@ -436,9 +458,27 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 // ledger, knee, MMR, quotas, pinned bypass). Fallback: raw
                 // recall shaped by the local heuristic filter, for backends
                 // that predate the injection API.
-                let native = backend
-                    .injection_context(&query, &prompt, &session_id, &in_view)
-                    .await;
+                let look = |query| {
+                    let (backend, prompt) = (&backend, &prompt);
+                    let (session_id, in_view) = (&session_id, &in_view);
+                    async move {
+                        backend
+                            .injection_context(query, prompt, session_id, in_view)
+                            .await
+                    }
+                };
+                // With the turn before blended in, a short request about
+                // something new finds what the old topic is about. So it is
+                // looked up on its own as well, at the same time.
+                let native = if query == prompt {
+                    look(&query).await
+                } else {
+                    let (alone, blended) = tokio::join!(look(&prompt), look(&query));
+                    match (alone, blended) {
+                        (Some(alone), Some(blended)) => Some(both(alone, blended)),
+                        (alone, blended) => alone.or(blended),
+                    }
+                };
                 anyhow::Ok(match native {
                     Some(ctx) => {
                         record_auth_state(data_dir, None);
@@ -1713,6 +1753,23 @@ mod tests {
     /// What is printed when nothing was shown before.
     fn printed(ctx: &serde_json::Value) -> Option<String> {
         format_context(ctx, &[]).text
+    }
+
+    #[test]
+    fn two_searches_tell_each_memory_once() {
+        let alone = json!({ "memories": [{ "id": "a" }, { "id": "b" }], "pain": [{ "why": 1 }] });
+        let blended = json!({
+            "memories": [{ "id": "b" }, { "id": "c" }],
+            "corrections": [{ "id": "z" }],
+            "pain": [{ "why": 1 }],
+        });
+        let found = both(alone, blended);
+        assert_eq!(
+            found["memories"],
+            json!([{ "id": "a" }, { "id": "b" }, { "id": "c" }])
+        );
+        assert_eq!(found["corrections"], json!([{ "id": "z" }]));
+        assert_eq!(found["pain"], json!([{ "why": 1 }]));
     }
 
     #[test]

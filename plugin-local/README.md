@@ -91,7 +91,8 @@ they are sent to your model provider like anything else you type.
 ## If the cloud plugin is on too
 
 This repository also has `mentedb`, which stores memories in MenteDB Cloud.
-With both on, only your computer is used and nothing is sent, until you choose:
+With both on, both keep your memories, so what you say also goes to your account.
+To use one of them only:
 
 ```
 npx mentedb-mcp@latest use local

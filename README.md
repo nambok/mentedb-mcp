@@ -33,7 +33,7 @@ export MENTEDB_API_KEY=mdb_...
 
 Start a new session. To check that it works, say `My favorite test color is teal.`, type `/clear`, then ask `What is my favorite test color?` The first local session downloads the program and a small language model, so memory may be missing from your first prompt or two.
 
-Did you set MenteDB up in Claude Code before? Leave it as it is. The plugin takes the old hooks out at its first session and tells you. If your computer and the cloud are both on, only your computer is used until you choose:
+Did you set MenteDB up in Claude Code before? Leave it as it is. The plugin takes the old hooks out at its first session and tells you. If your computer and the cloud are both on, both keep your memories. To use one of them only:
 
 ```bash
 npx mentedb-mcp@latest use local     # keep memories on this computer

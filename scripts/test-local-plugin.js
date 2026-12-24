@@ -126,3 +126,8 @@ test("the setting that lets Claude organize memories reaches the program", posix
   await run(["hook", "session-start"], { env: { CLAUDE_PLUGIN_OPTION_CLAUDE_FACTS: "false" } });
   assert.deepEqual(calls().filter((c) => c.args.includes("hook")).map((c) => c.facts), ["1", "0"]);
 });
+
+test("the plugin's version is the one it is pinned to, or people keep the old copy", () => {
+  const read = (...p) => JSON.parse(fs.readFileSync(path.join(src, ...p), "utf8")).version;
+  assert.strictEqual(read(".claude-plugin", "plugin.json"), read("launcher", "release.json"), "run scripts/pin-local-plugin.js");
+});

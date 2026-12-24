@@ -6,15 +6,17 @@ Every command, option, variable, hook and tool of `mentedb-mcp`. To install it, 
 
 | Command | Description |
 |---------|-------------|
+| `setup` | Look which tools are on this computer and ask which to set up. In a script it changes nothing and prints the exact commands |
 | `setup <client>` | Set up a tool: `claude-code`, `codex`, `gemini`, `copilot`, `cursor`, `opencode`, `devin`, `zed`, `cline` or `claude` (Claude Desktop). With `--local`, memories stay on this computer |
-| `update <client>` | Update the tool's settings and instructions. Your own instructions are kept |
+| `update <client>` | Update the tool's settings and instructions. Your own instructions are kept, and so are hooks you changed. Without a name, every tool that is set up |
+| `use local`, `use cloud` | Keep memories on this computer or in your account, and switch the other off. For Claude Code, or for the tool you name: `use local cursor`. Memories that are already stored stay where they are |
 | `uninstall <client>` | Take MenteDB out of a tool. Memories are kept, unless you add `--delete-data` |
 | `prepare` | Fetch the language model, check that local memory works and start it |
 | `stop` | Stop the local background program. It starts again when needed |
 | `login` | Authenticate with MenteDB Cloud via browser |
 | `logout` | Remove cloud credentials |
 | `status` | Print a health summary from local state: auth, daemon, cloud reachability, retry spool, last sync (exits 1 when unhealthy) |
-| `doctor` | Diagnose the full memory pipeline (credentials, hooks, capture, spool) |
+| `doctor` | Check how MenteDB is installed in every tool and whether it works (exits 1 when something needs you). With `--fix`, repair what needs no decision: hooks left by an earlier setup, missing hooks, a program that is gone |
 | `accounts` | Manage named accounts: `add`, `list`, `use`, `remove` |
 | `sync --to-cloud` | Push memories from the local database up to MenteDB Cloud, with their dates and reminders. Facts that were replaced stay behind |
 | `hook <event>` | Process a lifecycle hook: user-prompt, stop, session-start, post-tool-use, pre-tool-use, pre-compact |
@@ -67,7 +69,19 @@ Why hooks beat MCP for memory:
 - Post-compaction recovery: the SessionStart hook re-injects standing context after Claude Code compacts, which MCP tools cannot do
 - Hooks never fail the turn: any error is logged to `~/.mentedb/` and the turn proceeds normally. Recall in `UserPromptSubmit` gives up after 8 seconds (override with `MENTEDB_HOOK_RECALL_BUDGET_MS`)
 
-The hook backend follows your login state: cloud when authenticated (each hook is a single HTTP call), otherwise a local daemon that owns the embedded database and starts automatically on first use (`mentedb-mcp daemon`). The daemon keeps the embedding model loaded and flushes to disk after every stored turn.
+Hooks started with `--local` use the local daemon, which owns the embedded database, starts on first use (`mentedb-mcp daemon`), keeps the embedding model loaded and flushes to disk after every stored turn. Hooks without it use your account, with a single HTTP call each. Until you have signed in they recall nothing and keep what you say in a queue on this computer (up to 1000 entries) for your account. If this computer already has memories, they are used and added to instead. Either way you are told in the session.
+
+With hooks, memory needs no tools. To let Claude also search, save or forget memories when you ask, add them once after `setup claude-code --local`, with the path of the program from `doctor`:
+
+```bash
+claude mcp add --scope user mentedb -- <path to mentedb-mcp> --local --with-hooks
+```
+
+### Several installs in Claude Code
+
+- A plugin next to the hooks of an earlier `setup` for the same memory: the plugin takes those hooks out at its first session and says so. It removes only what setup wrote and nobody changed, and keeps a copy in `settings.json.mentedb-backup`.
+- Local memory and an account both on: only the local one handles your messages, and nothing is sent, until you run `use local` or `use cloud`.
+- `setup` where a plugin does the job already: it says so and adds nothing.
 
 ## Authentication
 

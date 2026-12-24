@@ -37,12 +37,14 @@ authenticate from `MENTEDB_API_KEY` directly, no login step.
 
 ## Using it in Claude Code
 
-Pick ONE of the two install paths, not both:
+The plugin and `npx mentedb-mcp@latest setup claude-code` run the same hooks,
+so one of them is enough. If setup was run before, the plugin takes those hooks
+out at its first session and tells you.
 
-- This plugin, or
-- `npx mentedb-mcp@latest setup claude-code` (the standalone hook setup).
+If local memory is on as well, only your computer is used, and nothing is sent,
+until you choose:
 
-They run the same hook handlers, so either gives the full deterministic
-memory loop. Installing both would register the hooks twice; the handlers
-detect and collapse duplicate fires, so nothing breaks, but there is no
-benefit to a double install.
+```
+npx mentedb-mcp@latest use local
+npx mentedb-mcp@latest use cloud
+```

@@ -14,7 +14,7 @@ Add the marketplace:
 /plugin marketplace add nambok/mentedb-mcp
 ```
 
-Then install **one** of these, not both:
+Then choose where your memories are kept, and install that one:
 
 | | On your own computer | In the cloud |
 |---|---|---|
@@ -33,15 +33,24 @@ export MENTEDB_API_KEY=mdb_...
 
 Start a new session. To check that it works, say `My favorite test color is teal.`, type `/clear`, then ask `What is my favorite test color?` The first local session downloads the program and a small language model, so memory may be missing from your first prompt or two.
 
-If you set up MenteDB in Claude Code before, remove it first with `npx mentedb-mcp@latest uninstall claude-code`, or every message is handled twice.
+Did you set MenteDB up in Claude Code before? Leave it as it is. The plugin takes the old hooks out at its first session and tells you. If your computer and the cloud are both on, only your computer is used until you choose:
+
+```bash
+npx mentedb-mcp@latest use local     # keep memories on this computer
+npx mentedb-mcp@latest use cloud     # use your account
+```
+
+Memories that are already stored stay where they are.
 
 ## Other tools
 
-Run setup with the name of your tool:
+Run setup. It looks which tools are on your computer and asks which to set up:
 
 ```bash
-npx mentedb-mcp@latest setup codex --local
+npx mentedb-mcp@latest setup --local
 ```
+
+You can also name the tool, for example `setup codex --local`.
 
 | Tool | Name | How memory runs |
 |---|---|---|
@@ -90,8 +99,8 @@ Already have local memories and want them in the cloud? Run `npx mentedb-mcp@lat
 ## When something is wrong
 
 ```bash
-npx mentedb-mcp@latest doctor --local     # local memory
-npx mentedb-mcp@latest doctor             # cloud
+npx mentedb-mcp@latest doctor           # what is set up, and whether it works
+npx mentedb-mcp@latest doctor --fix     # repair what can be repaired without asking you
 ```
 
 ## Remove it

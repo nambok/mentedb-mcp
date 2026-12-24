@@ -635,6 +635,80 @@ fn a_finished_job_is_saved_as_a_skill() {
     assert_eq!(saved["facts"][0]["replaced"], id, "{saved}");
 }
 
+/// Older conversations in which the same kind of commands were run come along,
+/// and what they have in common is saved as one lesson.
+#[test]
+fn cases_are_compared_and_teach_a_lesson() {
+    let mut p = McpProcess::spawn("lessons");
+    p.initialize();
+    let did = |p: &mut McpProcess, session: &str, text: &str, ran: Value| -> Value {
+        p.call_tool(
+            "process_turn",
+            json!({
+                "user_message": text, "assistant_response": "Done.", "turn_id": 1,
+                "session_id": session, "project_context": "shop", "commands": ran,
+            }),
+        );
+        answer(&p.call_tool("get_unprocessed_turns", json!({})))
+    };
+    let ids = |got: &Value| -> Vec<Value> {
+        let turns = got["turns"].as_array().unwrap();
+        turns.iter().map(|t| t["id"].clone()).collect()
+    };
+    let got = did(&mut p, "a", "Rebuild tickets", json!(["ix build tickets"]));
+    assert!(got.get("earlier_cases").is_none(), "{got}");
+    let first = ids(&got);
+    p.call_tool("save_facts", json!({ "processed_turn_ids": first }));
+    let got = did(&mut p, "b", "What is new?", json!(["git log -3"]));
+    assert!(got.get("earlier_cases").is_none(), "{got}");
+    p.call_tool("save_facts", json!({ "processed_turn_ids": ids(&got) }));
+
+    let got = did(
+        &mut p,
+        "c",
+        "Rebuild chats",
+        json!(["ix mark chats", "ix build chats"]),
+    );
+    let cases = got["earlier_cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 1, "{got}");
+    assert_eq!(cases[0]["turn_ids"], json!(first));
+    let told = cases[0]["text"].as_str().unwrap();
+    assert_eq!(
+        told,
+        "User: Rebuild tickets\n$ ix build tickets\n\nAssistant: Done."
+    );
+    assert_eq!(got["known_lessons"], json!([]));
+
+    let lesson = |text: &str, from: Vec<Value>, replaces: Option<&Value>| {
+        json!({
+            "lesson": text, "source_turn_ids": from, "replaces_id": replaces,
+            "situations": ["rebuild the archive index"],
+        })
+    };
+    let from: Vec<Value> = first.iter().cloned().chain(ids(&got)).collect();
+    let long = p.call_tool(
+        "save_facts",
+        json!({ "lessons": [lesson(&"ix ".repeat(400), from.clone(), None)] }),
+    );
+    assert_eq!(long["result"]["isError"], true, "{long}");
+    let text = "When an index has a live feed, run ix mark before ix build.";
+    let saved = answer(&p.call_tool(
+        "save_facts",
+        json!({ "lessons": [lesson(text, from.clone(), None)], "processed_turn_ids": ids(&got) }),
+    ));
+    let id = saved["facts"][0]["id"].clone();
+
+    let got = did(&mut p, "d", "Rebuild it", json!(["ix build archive"]));
+    assert_eq!(got["earlier_cases"].as_array().unwrap().len(), 2, "{got}");
+    assert_eq!(got["known_lessons"][0]["text"], text, "{got}");
+    let better = "Run ix mark before ix build, but only when the index has a live feed.";
+    let saved = answer(&p.call_tool(
+        "save_facts",
+        json!({ "lessons": [lesson(better, from, Some(&id))], "processed_turn_ids": ids(&got) }),
+    ));
+    assert_eq!(saved["facts"][0]["replaced"], id, "{saved}");
+}
+
 /// "Make it Friday instead" only makes sense after what was said before.
 #[test]
 fn a_turn_comes_with_what_was_said_just_before_it() {

@@ -186,6 +186,12 @@ When a conversation shows a whole job of several steps done and working, such as
 
 There is nothing to turn on. The Claude Code hooks send the commands along. Any other client can pass them to `process_turn` as `commands`, one string each in order. After one that failed, add a new line with `FAILED:` and the error.
 
+### Lessons
+
+A skill comes from one job. A lesson comes from several: when commands of the same kind were run on different days, the conversations are compared, and what they have in common is saved as a short lesson, with the kind of target it is for. When one of them went the other way, that becomes a second lesson, for the kind where the step is not needed or does harm. A lesson that turns out to be too wide is replaced by a narrower one.
+
+Lessons are always drawn from the conversations themselves, never from other lessons, and the memories they came from stay as they are. There is nothing to turn on here either.
+
 ### What a session has in view
 
 With hooks, a memory that was shown is not sent again until the context it is in is compacted or cleared. If it is edited, replaced or deleted in the meantime, the next prompt says what was told and what holds now, under "Corrections". A subagent has a context of its own. Without hooks, `process_turn` returns what is relevant each time.

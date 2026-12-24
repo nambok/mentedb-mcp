@@ -1,8 +1,10 @@
+mod cases;
 mod cognitive;
 mod consolidation;
 mod context;
 mod enrichment;
 mod facts;
+pub(crate) use cases::shown_whole;
 pub(crate) use facts::SKILL;
 mod graph;
 mod handler;

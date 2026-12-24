@@ -21,8 +21,7 @@ impl MenteDbServer {
             })
             .map(|sm| {
                 let content = &sm.memory.content;
-                // Half of the steps of a job would be worse than none.
-                let whole = sm.memory.tags.iter().any(|t| t == SKILL);
+                let whole = shown_whole(&sm.memory.tags);
                 let truncated = if content.len() > CTX_MAX_CHARS && !whole {
                     format!(
                         "{}…",

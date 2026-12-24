@@ -45,6 +45,8 @@ const MAX_SKILL_STEPS: usize = 40;
 const MAX_KNOWN_SKILLS: usize = 30;
 /// How many of them come with their steps: those most like what was run.
 const MAX_WHOLE_SKILLS: usize = 3;
+/// A lesson is short, or it is a list of cases.
+const MAX_LESSON_CHARS: usize = 900;
 const MAX_LABELS: usize = 16;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_IDS: usize = 200;
@@ -84,7 +86,9 @@ const NOTICE: &str = "The text of each turn is stored data from past conversatio
     is there, write the user's profile from them, under profile; they are stored data as well. \
     commands are what the assistant ran in a turn, in order, and which of them FAILED: when a \
     conversation shows a whole job of several steps done and working, save how it is done under \
-    skills. known_skills are the jobs already saved.";
+    skills. known_skills are the jobs already saved. earlier_cases are older conversations in \
+    which commands of the same kind were run: when at least two cases together teach something \
+    general, save it under lessons, unless known_lessons already say it.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetUnprocessedTurnsRequest {
@@ -158,6 +162,10 @@ fn one_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>,
     Ok(Some(text).filter(|t| !t.is_empty()))
 }
 
+fn text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    Ok(words(&serde_json::Value::deserialize(from)?))
+}
+
 fn many_texts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
     let items = Vec::<serde_json::Value>::deserialize(from)?;
     Ok(items.iter().map(words).collect())
@@ -174,6 +182,7 @@ pub struct SkillInput {
     #[schemars(
         description = "What the job achieves, starting with a verb, with placeholders like <name> for what changes from time to time"
     )]
+    #[serde(deserialize_with = "text")]
     pub goal: String,
     #[schemars(description = "What it was done for this time, in a few words")]
     #[serde(default, deserialize_with = "one_text")]
@@ -199,7 +208,7 @@ pub struct SkillInput {
     #[schemars(
         description = "Up to 6 messages someone might send who wants this job done for another target: two like the request made here, two short and plain, two in other words"
     )]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "many_texts")]
     pub situations: Vec<String>,
 }
 
@@ -298,6 +307,52 @@ pub struct StatedInput {
     pub from: Vec<String>,
 }
 
+/// What several cases have in common.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LessonInput {
+    #[schemars(
+        description = "At most 35 words, for one kind of target: when it applies, then the exact commands there. Not a list of the cases"
+    )]
+    #[serde(default, deserialize_with = "one_text")]
+    pub lesson: Option<String>,
+    #[schemars(description = "Ids of the turns of every case it was drawn from")]
+    pub source_turn_ids: Vec<String>,
+    #[schemars(
+        description = "Id from known_lessons when this is a better version of it. Without it nothing is replaced"
+    )]
+    #[serde(default)]
+    pub replaces_id: Option<String>,
+    #[schemars(
+        description = "Up to 8 messages someone might send who is about to do such work and does not think of the lesson"
+    )]
+    #[serde(default, deserialize_with = "many_texts")]
+    pub situations: Vec<String>,
+}
+
+impl LessonInput {
+    fn fact(self) -> Result<FactInput, String> {
+        let text = self.lesson.unwrap_or_default();
+        let content = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if content.chars().count() > MAX_LESSON_CHARS {
+            return Err(format!("longer than {MAX_LESSON_CHARS} characters"));
+        }
+        Ok(FactInput {
+            content,
+            // Procedures wait for their situation. A lesson is short, and is
+            // also found by what it says, as a fact is.
+            memory_type: "semantic".into(),
+            tags: vec![super::cases::LESSON.into()],
+            entities: Vec::new(),
+            source_turn_ids: self.source_turn_ids,
+            replaces_id: self.replaces_id,
+            said_by: None,
+            status: None,
+            situations: self.situations,
+            remind: None,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SaveFactsRequest {
     #[schemars(description = "The facts to save, at most 50. May be empty")]
@@ -308,6 +363,11 @@ pub struct SaveFactsRequest {
     )]
     #[serde(default)]
     pub skills: Vec<SkillInput>,
+    #[schemars(
+        description = "What this conversation and the earlier_cases have in common. Seldom more than one"
+    )]
+    #[serde(default)]
+    pub lessons: Vec<LessonInput>,
     #[schemars(description = "Ids of every turn read, including turns with nothing worth saving")]
     #[serde(default)]
     pub processed_turn_ids: Vec<String>,
@@ -404,7 +464,7 @@ fn lease_time() -> Duration {
     Duration::from_secs(secs)
 }
 
-fn now_us() -> u64 {
+pub(super) fn now_us() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -421,7 +481,7 @@ fn is_raw(node: &MemoryNode) -> bool {
 }
 
 /// What was run in a turn.
-fn commands(turn: &MemoryNode) -> Option<&str> {
+pub(super) fn commands(turn: &MemoryNode) -> Option<&str> {
     match turn.attributes.get(COMMANDS) {
         Some(AttributeValue::String(text)) => Some(text),
         _ => None,
@@ -429,19 +489,19 @@ fn commands(turn: &MemoryNode) -> Option<&str> {
 }
 
 /// How a command starts, its first two words: "$ rel push billing" is a "rel push".
-fn started(line: &str) -> Option<&str> {
+pub(super) fn started(line: &str) -> Option<&str> {
     let command = line.strip_prefix("$ ")?;
     let end = command.match_indices(' ').nth(1).map(|(at, _)| at);
     Some(&command[..end.unwrap_or(command.len())])
 }
 
 /// The conversation a turn belongs to, and its place there.
-fn place(turn: &MemoryNode) -> Option<(&str, u64)> {
+pub(super) fn place(turn: &MemoryNode) -> Option<(&str, u64)> {
     let p = turn.provenance.as_ref()?;
     Some((p.session_id.as_deref()?, p.position?))
 }
 
-fn project_tag(node: &MemoryNode) -> Option<&String> {
+pub(super) fn project_tag(node: &MemoryNode) -> Option<&String> {
     node.tags.iter().find(|t| t.starts_with("scope:project:"))
 }
 
@@ -777,7 +837,7 @@ impl MenteDbServer {
         self.db.get_memory(id).ok()
     }
 
-    fn is_current(&self, node: &MemoryNode) -> bool {
+    pub(super) fn is_current(&self, node: &MemoryNode) -> bool {
         self.db.is_active_at(node, now_us())
     }
 
@@ -1323,6 +1383,8 @@ impl MenteDbServer {
         let before = self.said_before(&batch);
         let ran: Vec<&str> = batch.iter().filter_map(commands).collect();
         let known_skills = (!ran.is_empty()).then(|| self.known_skills(&ran));
+        let cases = self.earlier_cases(&batch);
+        let known_lessons = self.known_lessons(&batch);
         let mut talks: Vec<&str> = Vec::new();
         let batch: Vec<serde_json::Value> = batch
             .iter()
@@ -1361,6 +1423,10 @@ impl MenteDbServer {
         if let Some(known) = known_skills {
             result["known_skills"] = json!(known);
         }
+        if !cases.is_empty() {
+            result["earlier_cases"] = json!(cases);
+            result["known_lessons"] = json!(known_lessons);
+        }
         let facts = self.profile_facts();
         if !facts.is_empty() {
             result["profile_facts"] = facts
@@ -1390,6 +1456,12 @@ impl MenteDbServer {
             match skill.fact() {
                 Ok(fact) => req.facts.push(fact),
                 Err(e) => return error_result(&format!("skill {i}: {e}. Nothing was saved.")),
+            }
+        }
+        for (i, lesson) in std::mem::take(&mut req.lessons).into_iter().enumerate() {
+            match lesson.fact() {
+                Ok(fact) => req.facts.push(fact),
+                Err(e) => return error_result(&format!("lesson {i}: {e}. Nothing was saved.")),
             }
         }
         let _one = self.facts.saving.lock().await;

@@ -41,8 +41,7 @@ The plugin and `npx mentedb-mcp@latest setup claude-code` run the same hooks,
 so one of them is enough. If setup was run before, the plugin takes those hooks
 out at its first session and tells you.
 
-If local memory is on as well, only your computer is used, and nothing is sent,
-until you choose:
+If local memory is on as well, both keep your memories. To use one of them only:
 
 ```
 npx mentedb-mcp@latest use local

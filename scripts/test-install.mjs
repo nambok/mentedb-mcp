@@ -48,7 +48,7 @@ const server = http.createServer((req, res) => {
     if (req.url === "/api/me") return answer(200, { email: "someone@example.com", plan: "free" });
     const tool = (value) => answer(200, { content: [{ type: "text", text: JSON.stringify(value) }], is_error: false });
     const args = call.arguments || {};
-    if (call.name === "process_turn") cloud.turns.push(`${args.user_message} ${args.assistant_response}`);
+    if (call.name === "process_turn") cloud.turns.push(`User: ${args.user_message}\nAssistant: ${args.assistant_response}`);
     if (call.name === "get_session_context") return tool({ profile: null, always: [] });
     if (call.name === "get_injection_context") {
       const asked = words(args.message || args.query);
@@ -287,7 +287,9 @@ const commands = (c, file = c.settings) =>
   fs.existsSync(file) ? Object.values(read(file).hooks || {}).flat().flatMap((g) => g.hooks.map((h) => h.command)) : [];
 const ours = (c) => commands(c).filter((x) => x.includes("mentedb-mcp"));
 const text = (file) => fs.readFileSync(file, "utf8");
-const TWICE = /set up twice.*use local.*use cloud.*Nothing is moved or deleted/s;
+// Both are on: each keeps it once, and it is told once.
+const inBoth = (r, note = "") => assert.deepEqual([r.local, r.cloud, r.recalled], [1, 1, 1], `not once in both ${note}`);
+const PAIRS = [["setup local", "cloud plugin"], ["local plugin", "cloud plugin"], ["cloud plugin", "setup local"], ["setup cloud", "local plugin"]];
 const kinds = (way) => (way.includes("local") ? "local" : "cloud");
 
 const checks = {
@@ -298,28 +300,47 @@ const checks = {
       const c = computer({ login: true });
       for (const way of row) await ways[way](c);
       const r = await c.remembers();
-      const where = row.some((w) => kinds(w) === "local") ? "local" : "cloud";
-      once(r, where, row.join(" then "));
+      // Setup after setup moves the hooks, setup next to a plugin adds to it.
+      const on = new Set(c.hooks("Stop").map((h) => (h.root ? h.root.includes("mentedb-local") : h.command.includes("--local")) ? "local" : "cloud"));
+      if (on.size === 2) inBoth(r, row.join(" then "));
+      else once(r, [...on][0], row.join(" then "));
       assert.ok(r.first.length <= 1 && r.second.length === 0, `${row}: said ${JSON.stringify([r.first, r.second])}`);
       await c.off();
     }
   },
 
-  async "both on: nothing leaves the computer until the person chooses, and they are told once"() {
-    for (const row of [["setup local", "cloud plugin"], ["local plugin", "cloud plugin"], ["cloud plugin", "setup local"], ["setup cloud", "local plugin"]]) {
+  async "both on: both go on working, and nobody is asked anything"() {
+    for (const row of PAIRS) {
       const c = computer({ login: true });
       for (const way of row) await ways[way](c);
-      cloud.calls = [];
+      const r = await c.remembers();
+      inBoth(r, row);
+      assert.deepEqual([r.first, r.second], [[], []], row);
+      const d = await c.ok("doctor");
+      assert.match(d.all, /both on.*both keep your memories.*healthy/s);
+      await c.off();
+    }
+  },
+
+  async "an account that works goes on working when local memory is found next to it, and the other way round"() {
+    for (const [first, second] of PAIRS) {
+      const c = computer({ login: true });
+      await ways[first](c);
+      once(await c.remembers(`gull${made}`), kinds(first), first);
+      await ways[second](c);
+      const r = await c.remembers(`crane${made}`);
+      inBoth(r, `${first}, later ${second}`);
+      await c.off();
+    }
+  },
+
+  async "both on and nobody signed in: kept here once, without a word about signing in"() {
+    for (const row of PAIRS) {
+      const c = computer();
+      for (const way of row) await ways[way](c);
       const r = await c.remembers();
       once(r, "local", row);
-      assert.equal(r.first.length, 1, row);
-      assert.match(r.first[0], TWICE);
-      assert.deepEqual(r.second, []);
-      assert.deepEqual(cloud.calls, [], `${row}: something went to the cloud`);
-      const d = await c.cli("doctor");
-      assert.equal(d.code, 1, d.all);
-      assert.match(d.all, /both on.*use local.*use cloud/s);
-      assert.doesNotMatch(d.all, /healthy/);
+      assert.deepEqual([r.first, r.second], [[], []], row);
       await c.off();
     }
   },
@@ -356,7 +377,7 @@ const checks = {
     const c = computer({ login: true });
     await ways["setup cloud"](c);
     c.plugin("mentedb-local", { file: path.join(c.project, ".claude", "settings.json") });
-    once(await c.remembers(), "local", "plugin of the project");
+    inBoth(await c.remembers(), "plugin of the project");
     c.plugin("mentedb-local");
     await c.ok("use", "cloud");
     // The project still has it on, which counts more than the person's file.
@@ -382,8 +403,8 @@ const checks = {
     await c.session("between");
     await ways["cloud plugin"](c);
     const r = await c.remembers();
-    once(r, "local");
-    assert.match(r.first[0], TWICE);
+    inBoth(r);
+    assert.deepEqual(r.first, []);
   },
 
   async "hooks of an earlier setup go when the plugin does the job, and only those"() {
@@ -531,9 +552,8 @@ const checks = {
     assert.ok(ours(c).every((x) => x.includes("my memories")));
     c.plugin("mentedb-local");
     const before = text(c.settings);
-    const said = Computer.said(await c.session("x"));
-    assert.equal(said.length, 1);
-    assert.match(said[0], /my memories.*uninstall/s);
+    // The plugin keeps its own folder, and neither stops the other.
+    assert.deepEqual(Computer.said(await c.session("x")), []);
     assert.equal(text(c.settings), before);
     c.database = other;
     once(await c.remembers(), "local");

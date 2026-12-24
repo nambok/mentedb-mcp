@@ -14,6 +14,7 @@
 //! log file and the process exits 0. Output is written only on success.
 
 pub(crate) mod backend;
+mod both;
 mod redact;
 pub(crate) mod spool;
 mod view;
@@ -26,6 +27,7 @@ use serde_json::json;
 
 use crate::clients::Memory;
 use backend::Backend;
+use both::Both;
 use redact::redact;
 use view::Shown;
 
@@ -420,6 +422,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
     let borrowed = borrowed_by.is_some();
     let session_starts = matches!(event, HookEvent::SessionStart);
     let mut person = None;
+    let mut both_on = false;
     if options.client == HookClient::ClaudeCode && !borrowed {
         let mine = if options.local {
             Memory::Local
@@ -436,12 +439,14 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             return Ok(());
         }
         person = visit.person;
+        both_on = visit.both;
     }
     // Somebody who chose an account and has not signed in: what is said waits
     // for it, rather than ending up in another place than the one chosen. Only
     // where memories are on this computer already are they added to those.
     let signed_in = crate::load_cloud_credentials().is_some();
-    let local = options.local || (!signed_in && has_memories(db_dir));
+    // The same where local memory is on as well.
+    let local = options.local || (!signed_in && (both_on || has_memories(db_dir)));
     let no_account = !local && !signed_in;
     if no_account {
         std::fs::create_dir_all(db_dir).ok();
@@ -452,7 +457,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             crate::claude_code::signed_in();
         } else if no_account {
             person = crate::claude_code::waiting_line();
-        } else if !options.local {
+        } else if !options.local && !both_on {
             person = crate::claude_code::kept_here_line();
         }
     }
@@ -472,6 +477,10 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
         .and_then(|v| v.as_str())
         .unwrap_or("default")
         .to_string();
+    let context = context_id(&payload, &session_id);
+    // Where the other memory works too, what both know is told once.
+    let shared = crate::mentedb_dir().filter(|_| both_on);
+    let shared = shared.map(|dir| Both::new(&dir, &context, data_dir));
 
     match event {
         HookEvent::UserPrompt => {
@@ -581,8 +590,26 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             record_recall(data_dir, local, missed);
 
             let mut text = String::new();
-            if let Some(ctx) = &ctx {
-                let printed = format_context(ctx, &in_view);
+            if let Some(mut ctx) = ctx {
+                let mut told = shared.as_ref().map(Both::open);
+                let known = told
+                    .as_ref()
+                    .zip(ctx.get_mut("memories"))
+                    .map(|(told, found)| told.take_out(found));
+                let mut printed = format_context(&ctx, &in_view);
+                if let Some(told) = &mut told {
+                    for m in ctx["memories"].as_array().into_iter().flatten() {
+                        let id = view::string(m, "id");
+                        if printed.in_view.iter().any(|s| Some(&s.id) == id.as_ref()) {
+                            told.note(m["content"].as_str().unwrap_or_default());
+                        }
+                    }
+                }
+                if let Some(told) = told {
+                    told.save();
+                }
+                let known = known.iter().flatten().filter_map(Shown::of).collect();
+                view::note(&mut printed.in_view, known);
                 // Only what is printed is in front of the assistant. What did
                 // not fit can still come up later.
                 if !printed.in_view.is_empty() {
@@ -704,6 +731,10 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // /clear or a compaction that is nothing.
             if matches!(payload["source"].as_str(), Some("clear" | "compact")) {
                 forget_injected(data_dir, &session_id);
+                // Told twice is better than not told.
+                if let Some(shared) = &shared {
+                    shared.forget();
+                }
             }
             let compacted = (payload["source"] == "compact").then_some(session_id.as_str());
             let mut setup_line = None;
@@ -735,17 +766,22 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     }
                 }
             };
-            let ctx = tokio::time::timeout(user_prompt_budget(), fetch)
+            let mut ctx = tokio::time::timeout(user_prompt_budget(), fetch)
                 .await
                 .unwrap_or_else(|_| {
                     tracing::warn!("session context over budget, session starts without it");
                     None
                 });
+            let known = match (&shared, &mut ctx) {
+                (Some(shared), Some(ctx)) => rules_told_once(shared, ctx),
+                _ => Vec::new(),
+            };
             let mut text = ctx
                 .as_ref()
                 .and_then(format_session_context)
                 .unwrap_or_default();
-            let printed = ctx.as_ref().map(session_in_view).unwrap_or_default();
+            let mut printed = ctx.as_ref().map(session_in_view).unwrap_or_default();
+            view::note(&mut printed, known);
             if !printed.is_empty() {
                 update_state(data_dir, &session_id, |state| {
                     view::note(&mut state.injected, printed);
@@ -877,7 +913,6 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // failure prints nothing (fail open), so `ls` and friends that
             // match no rule just cost the round trip and stay silent.
             let action = action_text(command);
-            let context = context_id(&payload, &session_id);
             let in_view: Vec<String> = load_state(data_dir, &context)
                 .injected
                 .into_iter()
@@ -906,6 +941,22 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 view::string(r, "id").is_none_or(|id| !in_view.contains(&id))
                     && view::string(r, "content").is_some()
             });
+            if let Some(shared) = &shared {
+                let mut told = shared.open();
+                let mut left = serde_json::Value::Array(rules);
+                let known = told.take_out(&mut left);
+                rules = left.as_array().cloned().unwrap_or_default();
+                for rule in &rules {
+                    told.note(rule["content"].as_str().unwrap_or_default());
+                }
+                told.save();
+                update_state(data_dir, &context, |state| {
+                    view::note(
+                        &mut state.injected,
+                        known.iter().filter_map(Shown::of).collect(),
+                    );
+                });
+            }
             if rules.is_empty() {
                 return Ok(());
             }
@@ -933,7 +984,10 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // The injection ledger mirrors what is in the model's context;
             // compaction destroys that context, so the mirror must reset or
             // it would block re-injection of memories the model just lost.
-            forget_injected(data_dir, &context_id(&payload, &session_id));
+            forget_injected(data_dir, &context);
+            if let Some(shared) = &shared {
+                shared.forget();
+            }
 
             // The long session is about to lose context; make sure everything
             // captured so far is durable.
@@ -1768,6 +1822,38 @@ fn session_in_view(ctx: &serde_json::Value) -> Vec<Shown> {
         &json!({ "id": ctx["profile_id"], "content": ctx["profile"] }),
     ));
     shown
+}
+
+/// Take out of a session's standing rules those that the other memory has told,
+/// and note the rest as told. Returns the ones taken out.
+fn rules_told_once(shared: &Both, ctx: &mut serde_json::Value) -> Vec<Shown> {
+    let mut told = shared.open();
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let (rules, ids) = (list(&ctx["always"]), list(&ctx["always_in_view"]));
+    let mut known = Vec::new();
+    let (mut rules_left, mut ids_left) = (Vec::new(), Vec::new());
+    for (i, rule) in rules.into_iter().enumerate() {
+        let text = rule.as_str().unwrap_or_default();
+        let id = ids.get(i);
+        if told.by_other(text) {
+            known.extend(id.and_then(|v| {
+                Shown::of(&json!({ "id": v["id"], "version": v["version"], "content": text }))
+            }));
+            continue;
+        }
+        // Those after the last one that is printed are not told.
+        if rules_left.len() < SESSION_RULES_MAX {
+            told.note(text);
+        }
+        rules_left.push(rule);
+        ids_left.extend(id.cloned());
+    }
+    if !known.is_empty() || !rules_left.is_empty() {
+        ctx["always"] = rules_left.into();
+        ctx["always_in_view"] = ids_left.into();
+    }
+    told.save();
+    known
 }
 
 /// Render session-start JSON ({profile, always: [...]}) as plain stdout text.

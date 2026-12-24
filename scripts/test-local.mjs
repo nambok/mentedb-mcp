@@ -498,17 +498,22 @@ async function steps() {
     }
     assert.notEqual((await run(["sync"], { extra })).code, 0);
     assert.equal(cloudCalls, 0, "a local install contacted the cloud");
-    // The same hook without --local does: the counter works.
-    await run(["hook", "user-prompt"], { extra, input: JSON.stringify({ session_id: "x", prompt: "Hello there, control case" }) });
+    // Nor does a hook for the account that is on beside it.
+    const input = JSON.stringify({ session_id: "x", prompt: "Hello there, control case" });
+    await run(["hook", "user-prompt"], { extra, input });
+    assert.equal(cloudCalls, 0, "the hook for the account did not stand down");
+    // Where local memory is not on it does: the counter works.
+    await run(["hook", "user-prompt"], { extra: { ...extra, CLAUDE_CONFIG_DIR: path.join(home, "elsewhere") }, input });
     assert.ok(cloudCalls > 0);
     // And both at once is a finding.
-    write(path.join(home, ".claude-work", "settings.json"), {
-      hooks: { Stop: [{ hooks: [{ type: "command", command: "npx -y mentedb-mcp@latest hook stop" }] }] },
-    });
+    const whole = fs.readFileSync(settings, "utf8");
+    const both = JSON.parse(whole);
+    both.hooks.Stop.push({ hooks: [{ type: "command", command: "npx -y mentedb-mcp@latest hook stop" }] });
+    write(settings, both);
     const r = await run(["doctor", "--local"], { extra });
     assert.equal(r.code, 1);
-    assert.match(r.out, /Cloud hooks are also active/);
-    fs.rmSync(path.join(home, ".claude-work"), { recursive: true });
+    assert.match(r.out, /both on/);
+    fs.writeFileSync(settings, whole);
   });
 
   await step("the daemon refuses web pages and strangers", async () => {

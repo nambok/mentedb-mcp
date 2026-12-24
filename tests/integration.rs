@@ -53,6 +53,7 @@ impl McpProcess {
             // Nothing of the person running the tests: not their settings, not
             // their memories, not their model files.
             .env("HOME", &data_dir)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("USERPROFILE", &data_dir)
             .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .stdin(Stdio::piped())
@@ -152,6 +153,7 @@ impl Drop for McpProcess {
             .arg(&self.data_dir)
             .arg("stop")
             .env("HOME", &self.data_dir)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("USERPROFILE", &self.data_dir)
             .output();
         let _ = std::fs::remove_dir_all(&self.data_dir);
@@ -809,6 +811,7 @@ fn hook(mcp: &McpProcess, event: &str, mut payload: Value) -> String {
         .arg(&mcp.data_dir)
         .args(["hook", event])
         .env("HOME", &mcp.data_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("USERPROFILE", &mcp.data_dir)
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
         .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
@@ -1057,6 +1060,7 @@ fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
                 "--to-cloud",
             ])
             .env("HOME", &p.data_dir)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("USERPROFILE", &p.data_dir)
             .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .env("MENTEDB_API_KEY", "test-key")

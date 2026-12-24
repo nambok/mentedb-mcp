@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::clients::Memory;
 use backend::Backend;
 use redact::redact;
 use view::Shown;
@@ -91,8 +92,18 @@ pub enum HookClient {
 }
 
 impl HookClient {
-    /// Print context for the assistant, as this client expects it.
-    fn inject(self, event: &str, text: &str, borrowed: bool) {
+    /// Print context for the assistant, as this client expects it, and a line
+    /// that the person sees.
+    fn inject(self, event: &str, text: &str, borrowed: bool, person: Option<&str>) {
+        if let Some(line) = person {
+            let mut out = json!({ "systemMessage": line });
+            if !text.is_empty() {
+                out["hookSpecificOutput"] =
+                    json!({ "hookEventName": event, "additionalContext": text });
+            }
+            println!("{out}");
+            return;
+        }
         // Claude Code takes a session's context as plain text. Another client
         // that runs its hooks only takes JSON.
         if self == HookClient::ClaudeCode && !borrowed && event == "SessionStart" {
@@ -247,6 +258,16 @@ pub async fn run(event: HookEvent, data_dir: PathBuf, options: Options) -> anyho
     Ok(())
 }
 
+/// Says that the queue is for an account that is not signed in to yet.
+pub(crate) const WAITING: &str = "waiting_for_login";
+
+/// Whether there are memories on this computer already.
+fn has_memories(data_dir: &Path) -> bool {
+    ["records.db", "pages.db", "data.bin"]
+        .iter()
+        .any(|f| data_dir.join(f).exists())
+}
+
 /// Where hooks keep their own files: the queue, the sessions, the markers.
 fn state_dir(data_dir: &Path, local: bool) -> PathBuf {
     if !local {
@@ -255,9 +276,9 @@ fn state_dir(data_dir: &Path, local: bool) -> PathBuf {
     let dir = crate::state::local_dir(data_dir);
     std::fs::create_dir_all(&dir).ok();
     // Earlier versions kept both queues in one place. Without an account the
-    // entries there can only be local ones.
+    // entries there can only be local ones, unless they wait for one.
     #[cfg(feature = "local")]
-    if crate::load_cloud_credentials().is_none() {
+    if crate::load_cloud_credentials().is_none() && !data_dir.join(WAITING).exists() {
         spool::adopt(data_dir, &dir);
     }
     dir
@@ -382,9 +403,6 @@ fn not_ready_line(_: &anyhow::Error) -> Option<String> {
 }
 
 async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow::Result<()> {
-    let local = Backend::is_local(options.local);
-    let dir = state_dir(db_dir, local);
-    let data_dir = dir.as_path();
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw).ok();
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
@@ -400,7 +418,53 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
         return Ok(());
     }
     let borrowed = borrowed_by.is_some();
+    let session_starts = matches!(event, HookEvent::SessionStart);
+    let mut person = None;
+    if options.client == HookClient::ClaudeCode && !borrowed {
+        let mine = if options.local {
+            Memory::Local
+        } else {
+            Memory::Cloud
+        };
+        let visit = crate::claude_code::visit(mine, &payload, session_starts);
+        if visit.stand_down {
+            if visit.person.is_some() || visit.claude.is_some() {
+                let text = visit.claude.unwrap_or_default();
+                let person = visit.person.as_deref();
+                options.client.inject("SessionStart", &text, false, person);
+            }
+            return Ok(());
+        }
+        person = visit.person;
+    }
+    // Somebody who chose an account and has not signed in: what is said waits
+    // for it, rather than ending up in another place than the one chosen. Only
+    // where memories are on this computer already are they added to those.
+    let signed_in = crate::load_cloud_credentials().is_some();
+    let local = options.local || (!signed_in && has_memories(db_dir));
+    let no_account = !local && !signed_in;
+    if no_account {
+        std::fs::create_dir_all(db_dir).ok();
+        std::fs::write(db_dir.join(WAITING), "").ok();
+    }
+    if session_starts && person.is_none() && options.client == HookClient::ClaudeCode && !borrowed {
+        if signed_in {
+            crate::claude_code::signed_in();
+        } else if no_account {
+            person = crate::claude_code::waiting_line();
+        } else if !options.local {
+            person = crate::claude_code::kept_here_line();
+        }
+    }
+    let dir = state_dir(db_dir, local);
+    let data_dir = dir.as_path();
     if is_duplicate_fire(data_dir, &event, &raw) {
+        // The other one does the work. What this one has to say is still said.
+        if person.is_some() {
+            options
+                .client
+                .inject("SessionStart", "", false, person.as_deref());
+        }
         return Ok(());
     }
     let session_id = payload
@@ -535,11 +599,13 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // Surface a stalled write spool in the session itself, so a sync
             // outage is visible immediately instead of silently dropping turns
             // for hours. Prepended above any recalled context so it reads first.
-            if let Some(warning) = spool_notice(data_dir, local) {
+            if let Some(warning) = spool_notice(data_dir, local).filter(|_| !no_account) {
                 text = prepend(warning, text);
             }
             if !text.is_empty() {
-                options.client.inject("UserPromptSubmit", &text, borrowed);
+                options
+                    .client
+                    .inject("UserPromptSubmit", &text, borrowed, None);
             }
         }
         HookEvent::Stop => {
@@ -698,6 +764,15 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     text,
                 );
             }
+            if no_account {
+                text = prepend(
+                    "MenteDB: the user has not signed in, so nothing can be recalled and what is \
+                     said waits on this computer. To sign in they run `npx mentedb-mcp@latest \
+                     login`."
+                        .to_string(),
+                    text,
+                );
+            }
             if let Some(line) = setup_line {
                 text = prepend(line, text);
             }
@@ -714,8 +789,10 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     text,
                 );
             }
-            if !text.is_empty() {
-                options.client.inject("SessionStart", &text, borrowed);
+            if !text.is_empty() || person.is_some() {
+                options
+                    .client
+                    .inject("SessionStart", &text, borrowed, person.as_deref());
             }
         }
         HookEvent::PostToolUse => {
@@ -850,7 +927,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     rules.iter().filter_map(Shown::of).collect(),
                 );
             });
-            options.client.inject("PreToolUse", &text, borrowed);
+            options.client.inject("PreToolUse", &text, borrowed, None);
         }
         HookEvent::PreCompact => {
             // The injection ledger mirrors what is in the model's context;
@@ -880,6 +957,7 @@ async fn deliver(db_dir: &Path, dir: &Path, local: bool) -> anyhow::Result<()> {
     }
     if let Ok(backend) = Backend::resolve(db_dir, local, DAEMON_LOAD_WAIT).await {
         flush_spool(dir, &backend).await;
+        std::fs::remove_file(dir.join(WAITING)).ok();
         record_auth_state(dir, None);
     }
     Ok(())

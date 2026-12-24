@@ -37,6 +37,42 @@ pub enum ClientId {
     Claude,
 }
 
+/// Where memories are kept.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Memory {
+    /// On this computer
+    Local,
+    /// In a MenteDB Cloud account
+    Cloud,
+}
+
+impl Memory {
+    pub fn other(self) -> Self {
+        match self {
+            Memory::Local => Memory::Cloud,
+            Memory::Cloud => Memory::Local,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Memory::Local => "local",
+            Memory::Cloud => "cloud",
+        }
+    }
+
+    /// The Claude Code plugin for it.
+    pub fn plugin(self) -> &'static str {
+        match self {
+            Memory::Local => "mentedb-local",
+            Memory::Cloud => "mentedb",
+        }
+    }
+}
+
 /// A file, per system. `~/` is the home directory, `%APPDATA%/` the Windows
 /// one. None where the client's documentation does not say.
 struct Place {
@@ -192,9 +228,18 @@ struct Client {
     /// Hooks, the file they are in, and the value of `--client`.
     hooks: Option<(Place, &'static [Hook], &'static str)>,
     instructions: Option<Place>,
+    /// Its command, to find it on this computer.
+    program: &'static str,
     /// What is left for the user to do.
     next: &'static [&'static str],
+    /// Where the user has to paste `RULE`, for a client that keeps its
+    /// instructions where no program can write them.
+    paste: Option<&'static str>,
 }
+
+/// What such a client has to be told.
+pub const RULE: &str =
+    "Call the mentedb process_turn tool on every turn and use the context it returns.";
 
 const CLIENTS: &[Client] = &[
     Client {
@@ -209,7 +254,9 @@ const CLIENTS: &[Client] = &[
             "claude-code",
         )),
         instructions: None,
+        program: "claude",
         next: &["Restart any open Claude Code sessions."],
+        paste: None,
     },
     Client {
         id: ClientId::Codex,
@@ -225,9 +272,11 @@ const CLIENTS: &[Client] = &[
             "codex",
         )),
         instructions: None,
+        program: "codex",
         next: &[
             "Restart Codex, type /hooks and trust the MenteDB hooks. Codex does not run them before that.",
         ],
+        paste: None,
     },
     Client {
         id: ClientId::Gemini,
@@ -243,7 +292,9 @@ const CLIENTS: &[Client] = &[
             "gemini",
         )),
         instructions: None,
+        program: "gemini",
         next: &["Restart Gemini CLI. The server only runs in folders you trust."],
+        paste: None,
     },
     Client {
         id: ClientId::Copilot,
@@ -263,7 +314,9 @@ const CLIENTS: &[Client] = &[
             "COPILOT_HOME",
             "copilot-instructions.md",
         )),
+        program: "copilot",
         next: &["Restart Copilot CLI or reload the VS Code window."],
+        paste: None,
     },
     Client {
         id: ClientId::Cursor,
@@ -276,11 +329,9 @@ const CLIENTS: &[Client] = &[
         hooks: None,
         // Its global rules are not in a file.
         instructions: None,
-        next: &[
-            "Restart Cursor.",
-            "Open Customize, then Rules, and add this user rule: \
-             Call the mentedb process_turn tool on every turn and use the context it returns.",
-        ],
+        program: "cursor",
+        next: &["Restart Cursor."],
+        paste: Some("In Cursor, open Customize, then Rules, and add this user rule:"),
     },
     Client {
         id: ClientId::Opencode,
@@ -292,7 +343,9 @@ const CLIENTS: &[Client] = &[
         )),
         hooks: None,
         instructions: Some(windows_in("~/.config/opencode/AGENTS.md", None)),
+        program: "opencode",
         next: &["Restart opencode."],
+        paste: None,
     },
     Client {
         id: ClientId::Devin,
@@ -310,7 +363,9 @@ const CLIENTS: &[Client] = &[
             "~/.config/devin/AGENTS.md",
             Some("%APPDATA%/devin/AGENTS.md"),
         )),
+        program: "devin",
         next: &["Restart Devin Desktop."],
+        paste: None,
     },
     Client {
         id: ClientId::Zed,
@@ -328,7 +383,9 @@ const CLIENTS: &[Client] = &[
             "~/.config/zed/AGENTS.md",
             Some("%APPDATA%/Zed/AGENTS.md"),
         )),
+        program: "zed",
         next: &["Open Settings, AI, MCP Servers and check that mentedb has a green dot."],
+        paste: None,
     },
     Client {
         id: ClientId::Cline,
@@ -344,10 +401,12 @@ const CLIENTS: &[Client] = &[
         )),
         hooks: None,
         instructions: Some(everywhere("~/.cline/rules/mentedb.md")),
+        program: "cline",
         next: &[
             "Restart Cline. In the editor extension, open MCP Servers, Configure, and paste the \
              same entry there if mentedb is not listed.",
         ],
+        paste: None,
     },
     Client {
         id: ClientId::Claude,
@@ -364,11 +423,11 @@ const CLIENTS: &[Client] = &[
         )),
         hooks: None,
         instructions: None,
-        next: &[
-            "Quit Claude Desktop completely and open it again.",
-            "In Settings, add to your instructions for Claude: \
-             Call the mentedb process_turn tool on every turn and use the context it returns.",
-        ],
+        program: "claude-desktop",
+        next: &["Quit Claude Desktop completely and open it again."],
+        paste: Some(
+            "In Claude Desktop, open Settings and add this to your instructions for Claude:",
+        ),
     },
 ];
 
@@ -391,6 +450,43 @@ pub fn next_steps(id: ClientId) -> &'static [&'static str] {
     client(id).next
 }
 
+pub fn paste(id: ClientId) -> Option<&'static str> {
+    client(id).paste
+}
+
+pub fn all() -> impl Iterator<Item = ClientId> {
+    CLIENTS.iter().map(|c| c.id)
+}
+
+/// Whether a tool is on this computer: it has its folder, or its command.
+pub fn present(id: ClientId, home: &Path) -> bool {
+    let c = client(id);
+    let folder = match &c.server {
+        Some((place, _)) => place
+            .resolve(home)
+            .and_then(|p| p.parent().map(Path::to_path_buf)),
+        None => crate::claude_config_dirs(home)
+            .into_iter()
+            .find(|d| d.is_dir()),
+    };
+    folder.is_some_and(|d| d.is_dir()) || on_path(c.program)
+}
+
+fn on_path(program: &str) -> bool {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            endings
+                .iter()
+                .any(|e| dir.join(format!("{program}{e}")).is_file())
+        })
+    })
+}
+
 /// How clients start this program.
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -405,6 +501,10 @@ impl Launch {
             program: "npx".to_string(),
             args: vec!["-y".to_string(), "mentedb-mcp@latest".to_string()],
         }
+    }
+
+    pub fn memory(&self) -> Memory {
+        memory_of(&self.args)
     }
 
     /// The way this program was started just now, for installs that use an
@@ -477,7 +577,7 @@ impl Change {
     }
 
     /// Where the version before the last change is kept.
-    fn backup(&self) -> PathBuf {
+    pub fn backup(&self) -> PathBuf {
         let mut name = self.path.file_name().unwrap_or_default().to_os_string();
         name.push(".mentedb-backup");
         self.path.with_file_name(name)
@@ -496,12 +596,28 @@ impl Change {
                 .with_context(|| format!("could not back up {}", self.path.display()))?;
         }
         match &self.new {
-            Some(new) => crate::state::write_atomic(&self.path, new)
-                .with_context(|| format!("could not write {}", self.path.display()))?,
+            // Looked at once more with the new file ready to take its place:
+            // the client may be saving a setting of the user's right now.
+            Some(new) => crate::state::write_checked(&self.path, new, || {
+                let same = read(&self.path).is_ok_and(|now| now == self.old);
+                same.then_some(()).ok_or_else(|| {
+                    std::io::Error::other("another program changed it in the meantime")
+                })
+            })
+            .with_context(|| format!("could not write {}", self.path.display()))?,
             None => std::fs::remove_file(&self.path)?,
         }
         Ok(())
     }
+}
+
+/// Only one MenteDB program at a time changes settings: two sessions that
+/// start together would otherwise write over each other. Plans made inside
+/// see what the one before left.
+pub fn alone() -> anyhow::Result<std::fs::File> {
+    let dir = crate::mentedb_dir().context("no home directory: HOME is not set")?;
+    crate::state::lock_file(&dir.join("settings.lock"))
+        .with_context(|| format!("could not write to {}", dir.display()))
 }
 
 fn read(path: &Path) -> anyhow::Result<Option<String>> {
@@ -556,17 +672,161 @@ fn object<'a>(
         })
 }
 
-/// The hook a command line runs, if it is one of ours.
-fn our_hook(command: &str) -> Option<&str> {
-    let (program, rest) = command.rsplit_once(" hook ")?;
-    program
-        .contains("mentedb-mcp")
-        .then(|| rest.split_whitespace().next())
-        .flatten()
+/// A command line in words, as a shell reads them. None when a quote is open.
+fn words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.get_or_insert_default().push(c),
+            (None, '"' | '\'') => {
+                word.get_or_insert_default();
+                quote = Some(c);
+            }
+            // How a quote inside a quoted path is written.
+            (None, '\\') if chars.peek() == Some(&'\'') => {
+                word.get_or_insert_default().extend(chars.next());
+            }
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
 }
 
-fn is_local_command(command: &str) -> bool {
-    command.split_whitespace().any(|w| w == "--local")
+/// Whether a word names this program: a path to it, or its package.
+fn names_us(word: &str) -> bool {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = name.split('@').next().unwrap_or(name);
+    name.strip_suffix(".exe").unwrap_or(name) == "mentedb-mcp"
+}
+
+fn memory_of(args: &[String]) -> Memory {
+    if args.iter().any(|a| a == "--local") {
+        Memory::Local
+    } else {
+        Memory::Cloud
+    }
+}
+
+/// A command line that runs one of our hooks.
+struct OurHook {
+    run: &'static str,
+    memory: Memory,
+    /// Setup writes it like this. Anything else a person has changed.
+    as_written: bool,
+    /// `--data-dir`
+    data_dir: Option<String>,
+    claude_facts: bool,
+}
+
+/// Read a hook's command line. A line that only mentions this program, or
+/// runs something else as well, is not ours to change.
+fn our_hook(command: &str) -> Option<OurHook> {
+    let words = words(command)?;
+    let is_variable = |w: &String| {
+        w.split_once('=')
+            .is_some_and(|(name, _)| name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    };
+    let variables = words.iter().take_while(|w| is_variable(w)).count();
+    let words = &words[variables..];
+    let mut as_written = variables == 0;
+    let program = words.first()?;
+    let args = if names_us(program) {
+        &words[1..]
+    } else {
+        let runner = program.rsplit(['/', '\\']).next()?;
+        if !["npx", "npx.cmd", "bunx", "pnpx"].contains(&runner) {
+            return None;
+        }
+        let at = words.iter().skip(1).position(|w| !w.starts_with('-'))? + 1;
+        if !names_us(&words[at]) {
+            return None;
+        }
+        as_written &= words[..=at] == ["npx", "-y", "mentedb-mcp@latest"];
+        &words[at + 1..]
+    };
+    let at = args.iter().position(|w| w == "hook")?;
+    let run = CLAUDE_CODE_HOOKS
+        .iter()
+        .map(|h| h.run)
+        .find(|r| Some(*r) == args.get(at + 1).map(String::as_str))?;
+    let (mut data_dir, mut claude_facts) = (None, false);
+    let mut flags = args[..at].iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--local" => {}
+            "--claude-facts" => claude_facts = true,
+            "--data-dir" => data_dir = flags.next().cloned(),
+            _ => as_written = false,
+        }
+    }
+    let rest = &args[at + 2..];
+    if rest.iter().any(|w| w.contains(['&', ';', '|', '<', '>'])) {
+        return None;
+    }
+    as_written &= rest.is_empty() || (rest.len() == 2 && rest[0] == "--client");
+    Some(OurHook {
+        run,
+        memory: memory_of(args),
+        as_written,
+        data_dir,
+        claude_facts,
+    })
+}
+
+/// The memory a command uses if it runs one of our hooks, also in a way of
+/// its own, from a script for example. Such a line is never changed, but it
+/// does handle messages.
+fn runs_our_hook(command: &str) -> Option<Memory> {
+    if let Some(h) = our_hook(command) {
+        return Some(h.memory);
+    }
+    let words: Vec<String> = command.split_whitespace().map(String::from).collect();
+    let at = words
+        .iter()
+        .position(|w| names_us(w.trim_matches(['"', '\''])))?;
+    // Only options can come between the two, or it is another program's hook.
+    let args = &words[at + 1..];
+    let hook = args.iter().position(|w| w == "hook")?;
+    let run = args.get(hook + 1)?;
+    let options = (0..hook).all(|i| {
+        args[i].starts_with("--") || i.checked_sub(1).is_some_and(|b| args[b] == "--data-dir")
+    });
+    (options && CLAUDE_CODE_HOOKS.iter().any(|h| run.starts_with(h.run))).then(|| memory_of(args))
+}
+
+/// Whether setup wrote this hook, in this version or an earlier one, and
+/// nobody has changed it since.
+fn written_by_setup(event: &str, group: &Map<String, Value>, entry: &Value) -> bool {
+    written_from(CLAUDE_CODE_HOOKS, event, group, entry)
+}
+
+fn written_from(hooks: &[Hook], event: &str, group: &Map<String, Value>, entry: &Value) -> bool {
+    let Some(ours) = our_hook(command_of(entry)).filter(|o| o.as_written) else {
+        return false;
+    };
+    let Some(h) = hooks.iter().find(|h| h.event == event && h.run == ours.run) else {
+        return false;
+    };
+    let only =
+        |map: &Map<String, Value>, keys: &[&str]| map.keys().all(|k| keys.contains(&k.as_str()));
+    let Some(fields) = entry.as_object() else {
+        return false;
+    };
+    let hooks = group.get("hooks").and_then(Value::as_array);
+    let shared = hooks.is_some_and(|l| l.len() > 1);
+    let matcher = group.get("matcher").map(|m| m.as_str().unwrap_or("?"));
+    let old = h.matcher == Some(SESSION_STARTS) && matcher == Some(OLD_SESSION_STARTS);
+    only(fields, &["type", "command", "timeout"])
+        && entry["type"] == "command"
+        && entry.get("timeout").is_none_or(|t| t.as_u64() == h.timeout)
+        && (shared || only(group, &["matcher", "hooks"]))
+        && (matcher == h.matcher || old)
 }
 
 fn command_of(hook: &Value) -> &str {
@@ -584,8 +844,10 @@ fn hooks_in(root: &Map<String, Value>) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// Put our hooks in, next to whatever is there. With `replace`, ours are
-/// brought to this command line; otherwise existing ones are left as they are.
+/// Put our hooks in, next to whatever is there. With `replace`, the ones setup
+/// wrote are brought to this command line. Without it that is done only for
+/// those that use the other memory or whose program is gone. One that a person
+/// changed stays as it is.
 fn add_hooks(
     root: &mut Map<String, Value>,
     hooks: &[Hook],
@@ -594,6 +856,7 @@ fn add_hooks(
     replace: bool,
     path: &Path,
 ) -> anyhow::Result<()> {
+    let memory = memory_of(&words(command).unwrap_or_default());
     let events = object(root, "hooks", path)?;
     for h in hooks {
         let line = format!("{command} hook {}{suffix}", h.run);
@@ -610,19 +873,25 @@ fn add_hooks(
             })?;
         let mut found = false;
         for group in groups.iter_mut() {
+            let as_it_was = group.as_object().cloned().unwrap_or_default();
             let Some(list) = group["hooks"].as_array_mut() else {
                 continue;
             };
             let mut ours = false;
             list.retain_mut(|entry| {
-                if our_hook(command_of(entry)) != Some(h.run) {
+                let Some(hook) = our_hook(command_of(entry)).filter(|o| o.run == h.run) else {
+                    return true;
+                };
+                let as_written = written_from(hooks, h.event, &as_it_was, entry);
+                if !as_written && hook.memory != memory {
                     return true;
                 }
                 // One is enough; two would store and recall twice.
-                if found && replace {
+                if found && as_written {
                     return false;
                 }
-                if replace {
+                let stale = hook.memory != memory || program_gone(command_of(entry)).is_some();
+                if as_written && (replace || stale) {
                     entry["command"] = json!(line);
                 }
                 found = true;
@@ -650,22 +919,29 @@ fn add_hooks(
     Ok(())
 }
 
-fn remove_hooks(root: &mut Map<String, Value>) {
+/// Take out the hooks for which `which` says so, and what that leaves empty.
+fn remove_hooks(
+    root: &mut Map<String, Value>,
+    which: impl Fn(&str, &Map<String, Value>, &Value) -> bool,
+) {
     let Some(events) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
     let mut removed = false;
-    events.retain(|_, groups| {
+    events.retain(|event, groups| {
         let Some(groups) = groups.as_array_mut() else {
             return true;
         };
         let mut touched = false;
         groups.retain_mut(|group| {
+            let Some(as_it_was) = group.as_object().cloned() else {
+                return true;
+            };
             let Some(list) = group["hooks"].as_array_mut() else {
                 return true;
             };
             let before = list.len();
-            list.retain(|entry| our_hook(command_of(entry)).is_none());
+            list.retain(|entry| !which(event, &as_it_was, entry));
             touched |= list.len() != before;
             list.len() == before || !list.is_empty()
         });
@@ -675,6 +951,10 @@ fn remove_hooks(root: &mut Map<String, Value>) {
     if removed && events.is_empty() {
         root.shift_remove("hooks");
     }
+}
+
+fn is_our_hook(_: &str, _: &Map<String, Value>, entry: &Value) -> bool {
+    our_hook(command_of(entry)).is_some()
 }
 
 /// Settings for background enrichment, for the server entry. A key goes along
@@ -717,7 +997,59 @@ fn argv(entry: &Value) -> Vec<String> {
 }
 
 fn is_ours(argv: &[String]) -> bool {
-    argv.iter().any(|a| a.contains("mentedb-mcp"))
+    argv.iter().any(|a| names_us(a))
+}
+
+/// What an entry called mentedb is, when it does not run this program.
+fn someone_elses(entry: &Value) -> Option<String> {
+    let argv = argv(entry);
+    if is_ours(&argv) {
+        return None;
+    }
+    let url = ["url", "serverUrl", "httpUrl"]
+        .iter()
+        .find_map(|k| entry[*k].as_str());
+    Some(url.map_or_else(|| argv.join(" "), String::from))
+}
+
+/// A client's settings have an entry called mentedb that was added by hand. It
+/// is never changed.
+#[derive(Debug)]
+pub struct Taken {
+    pub path: PathBuf,
+    pub what: String,
+}
+
+impl Taken {
+    /// It is MenteDB's own hosted server.
+    pub fn hosted(&self) -> bool {
+        self.what.starts_with(HOSTED)
+    }
+}
+
+const HOSTED: &str = "https://api.mentedb.com";
+
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} already has an entry called mentedb that was added by hand ({}). Nothing was \
+             changed. Take that entry out, then run this again.",
+            tilde(&self.path),
+            self.what
+        )
+    }
+}
+
+impl std::error::Error for Taken {}
+
+/// A path as people write it.
+pub fn tilde(path: &Path) -> String {
+    let home = crate::home_dir().map(PathBuf::from);
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 /// Arguments the user added to an entry of ours.
@@ -725,13 +1057,16 @@ fn user_args(argv: &[String], launch: &Launch) -> Vec<String> {
     let mut out = Vec::new();
     let mut args = argv.iter().skip(1).peekable();
     while let Some(a) = args.next() {
+        if launch.memory() == Memory::Cloud && (a == "--local" || a == "--claude-facts") {
+            continue;
+        }
         if a == "--data-dir" {
             let value = args.next();
             if !launch.args.contains(a) {
                 out.push(a.clone());
                 out.extend(value.cloned());
             }
-        } else if a != "-y" && !a.starts_with("mentedb-mcp") && !launch.args.contains(a) {
+        } else if a != "-y" && !names_us(a) && !launch.args.contains(a) {
             out.push(a.clone());
         }
     }
@@ -748,6 +1083,13 @@ fn server_entry(kind: Entry, launch: &Launch, extra: &[String], old: Option<&Val
     }
     // What else the user set on the entry stays.
     let mut entry = old.and_then(Value::as_object).cloned().unwrap_or_default();
+    // An earlier version put its command into a hosted entry. With the address
+    // left in it, a client could go on using that.
+    if entry.contains_key("command") {
+        for k in ["url", "serverUrl", "httpUrl", "headers"] {
+            entry.shift_remove(k);
+        }
+    }
     if kind == Entry::CommandList {
         entry.insert("type".into(), json!("local"));
         args.insert(0, launch.program.clone());
@@ -899,7 +1241,11 @@ pub fn installed(id: ClientId, home: &Path) -> Option<bool> {
         .iter()
         .flat_map(|p| our_commands(p))
         .collect();
-    (!commands.is_empty()).then(|| commands.iter().any(|c| is_local_command(c)))
+    (!commands.is_empty()).then(|| {
+        commands
+            .iter()
+            .any(|c| runs_our_hook(c) == Some(Memory::Local))
+    })
 }
 
 /// Our hook command lines in a settings file.
@@ -912,7 +1258,7 @@ pub fn our_commands(path: &Path) -> Vec<String> {
     };
     hooks_in(&root)
         .map(command_of)
-        .filter(|c| our_hook(c).is_some())
+        .filter(|c| runs_our_hook(c).is_some())
         .map(String::from)
         .collect()
 }
@@ -929,7 +1275,10 @@ pub fn missing_hooks(id: ClientId, home: &Path) -> Vec<(PathBuf, Vec<&'static st
             let commands = our_commands(&path);
             let missing = hooks
                 .iter()
-                .filter(|h| !commands.iter().any(|c| our_hook(c) == Some(h.run)))
+                .filter(|h| {
+                    let run = format!(" hook {}", h.run);
+                    !commands.iter().any(|c| c.contains(&run))
+                })
                 .map(|h| h.event)
                 .collect();
             (path, missing, hooks.len())
@@ -937,19 +1286,138 @@ pub fn missing_hooks(id: ClientId, home: &Path) -> Vec<(PathBuf, Vec<&'static st
         .collect()
 }
 
-/// Whether a Claude Code plugin of this name is switched on.
-pub fn claude_plugin_on(settings: &Path, plugin: &str) -> bool {
-    std::fs::read_to_string(settings)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|root| {
-            Some(
-                root["enabledPlugins"].as_object()?.iter().any(|(k, on)| {
-                    k.split('@').next() == Some(plugin) && *on != Value::Bool(false)
-                }),
-            )
-        })
-        .unwrap_or(false)
+/// The hooks for this memory that Claude Code's settings lack, and how many
+/// there should be.
+pub fn missing_in(found: &InFile, memory: Memory) -> (Vec<&'static str>, usize) {
+    let there = |h: &&Hook| {
+        let run = format!(" hook {}", h.run);
+        found
+            .commands
+            .iter()
+            .any(|(m, c)| *m == memory && c.contains(&run))
+    };
+    let missing = CLAUDE_CODE_HOOKS.iter().filter(|h| !there(h));
+    (missing.map(|h| h.event).collect(), CLAUDE_CODE_HOOKS.len())
+}
+
+/// The program a tool's entry starts, if it is a path with nothing there.
+pub fn entry_program_gone(id: ClientId, home: &Path) -> Option<String> {
+    let program = installed_argv(client(id), home)?.into_iter().next()?;
+    let path = Path::new(&program);
+    (path.is_absolute() && !path.exists()).then_some(program)
+}
+
+/// The absolute path a hook runs, if nothing is there.
+pub fn program_gone(command: &str) -> Option<String> {
+    let program = words(command)?.into_iter().find(|w| names_us(w))?;
+    let path = Path::new(&program);
+    (path.is_absolute() && !path.exists()).then_some(program)
+}
+
+/// What of ours is in one Claude Code settings file.
+#[derive(Default, Debug)]
+pub struct InFile {
+    /// Commands that run our hooks, however they got there.
+    pub commands: Vec<(Memory, String)>,
+    /// How many of them setup wrote and nobody changed.
+    pub written: Vec<Memory>,
+    /// `--data-dir` of the hooks for local memory.
+    pub data_dir: Option<PathBuf>,
+    pub claude_facts: bool,
+    /// Our plugins, by name and marketplace, and whether they are on.
+    pub plugins: Vec<(String, bool)>,
+    /// An administrator allows no hooks but the managed ones.
+    pub only_managed: bool,
+}
+
+pub fn in_settings(root: &Map<String, Value>) -> InFile {
+    let mut found = InFile::default();
+    let events = root.get("hooks").and_then(Value::as_object);
+    for (event, groups) in events.into_iter().flatten() {
+        for group in groups.as_array().into_iter().flatten() {
+            let (Some(fields), Some(list)) = (group.as_object(), group["hooks"].as_array()) else {
+                continue;
+            };
+            for entry in list {
+                let command = command_of(entry);
+                let Some(memory) = runs_our_hook(command) else {
+                    continue;
+                };
+                found.commands.push((memory, command.to_string()));
+                if written_by_setup(event, fields, entry) {
+                    found.written.push(memory);
+                }
+                if let Some(h) = our_hook(command).filter(|h| h.memory == Memory::Local) {
+                    found.data_dir = found.data_dir.or(h.data_dir.map(PathBuf::from));
+                    found.claude_facts |= h.claude_facts;
+                }
+            }
+        }
+    }
+    found.only_managed = root.get("allowManagedHooksOnly") == Some(&Value::Bool(true));
+    let plugins = root.get("enabledPlugins").and_then(Value::as_object);
+    for (id, on) in plugins.into_iter().flatten() {
+        if plugin_memory(id).is_some() {
+            found.plugins.push((id.clone(), *on != Value::Bool(false)));
+        }
+    }
+    found
+}
+
+/// The memory a plugin of ours uses, by its name and marketplace.
+pub fn plugin_memory(id: &str) -> Option<Memory> {
+    let name = id.split('@').next()?;
+    [Memory::Local, Memory::Cloud]
+        .into_iter()
+        .find(|m| m.plugin() == name)
+}
+
+/// Read a settings file. None when there is none.
+pub fn read_settings(path: &Path) -> anyhow::Result<Option<Map<String, Value>>> {
+    read(path)?.map(|raw| parse(path, Some(&raw))).transpose()
+}
+
+/// What to do to one Claude Code settings file.
+#[derive(Default)]
+pub struct Edit<'a> {
+    /// Take out the hooks setup wrote for these.
+    pub remove: &'a [Memory],
+    /// Put the hooks in, started like this. The flag brings the ones already
+    /// there to this command line as well.
+    pub add: Option<(&'a Launch, bool)>,
+    /// Switch the plugin for this memory off.
+    pub plugin_off: Option<Memory>,
+}
+
+pub fn plan_edit(path: &Path, edit: &Edit) -> anyhow::Result<Option<Change>> {
+    let mut files = Files::default();
+    files.edit(path, |raw| {
+        if raw.is_none() && edit.add.is_none() {
+            return Ok(None);
+        }
+        let mut root = parse(path, raw)?;
+        remove_hooks(&mut root, |event, group, entry| {
+            written_by_setup(event, group, entry)
+                && our_hook(command_of(entry)).is_some_and(|h| edit.remove.contains(&h.memory))
+        });
+        if let Some((launch, replace)) = edit.add {
+            let line = launch.shell();
+            add_hooks(&mut root, CLAUDE_CODE_HOOKS, &line, "", replace, path)?;
+        }
+        if let Some(memory) = edit.plugin_off
+            && let Some(plugins) = root
+                .get_mut("enabledPlugins")
+                .and_then(Value::as_object_mut)
+        {
+            for (id, on) in plugins.iter_mut() {
+                if plugin_memory(id) == Some(memory) && *on != Value::Bool(false) {
+                    *on = Value::Bool(false);
+                }
+            }
+        }
+        Ok(Some(print_json(root)))
+    })?;
+    Ok(files.changes().pop())
 }
 
 /// What a client's settings are missing, so the caller can say how to add it.
@@ -977,7 +1445,15 @@ pub fn has_known_place(id: ClientId, home: &Path) -> bool {
         .is_none_or(|(place, _)| place.resolve(home).is_some())
 }
 
-/// Work out every file change for a setup, without writing anything.
+/// Whether an entry of ours can stay as it is: the same memory, and a program
+/// that is still there.
+fn works(argv: &[String], launch: &Launch) -> bool {
+    let gone = |p: &String| Path::new(p).is_absolute() && !Path::new(p).exists();
+    memory_of(argv) == launch.memory() && !argv.first().is_none_or(gone)
+}
+
+/// Work out every file change for a setup, without writing anything. Claude
+/// Code can have several folders, each in a state of its own: see `plan_edit`.
 pub fn plan_setup(
     id: ClientId,
     home: &Path,
@@ -999,7 +1475,11 @@ pub fn plan_setup(
                     servers = object(servers, k, &path)?;
                 }
                 let old = servers.get("mentedb").cloned();
-                if old.is_none() || replace {
+                if let Some(what) = old.as_ref().and_then(someone_elses) {
+                    let path = path.clone();
+                    return Err(Taken { path, what }.into());
+                }
+                if replace || !old.as_ref().map(argv).is_some_and(|a| works(&a, launch)) {
                     let entry = server_entry(*kind, launch, &extra, old.as_ref());
                     servers.insert("mentedb".into(), entry);
                 }
@@ -1007,7 +1487,15 @@ pub fn plan_setup(
             }
             Format::Toml => {
                 let mut doc = parse_toml(&path, raw)?;
-                if toml_argv(&doc).is_none() || replace {
+                let old = toml_argv(&doc);
+                let there = doc.get("mcp_servers").and_then(|s| s.get("mentedb"));
+                if there.is_some() && !old.as_deref().is_some_and(is_ours) {
+                    let url = there.and_then(|t| t.get("url")).and_then(|u| u.as_str());
+                    let what = url.map_or_else(|| old.unwrap_or_default().join(" "), String::from);
+                    let path = path.clone();
+                    return Err(Taken { path, what }.into());
+                }
+                if replace || !old.is_some_and(|a| works(&a, launch)) {
                     toml_server(&mut doc, launch, &extra, &path)?;
                 }
                 Ok(Some(doc.to_string()))
@@ -1015,11 +1503,7 @@ pub fn plan_setup(
         })?;
     }
     if let Some((_, hooks, client_arg)) = &c.hooks {
-        let suffix = if id == ClientId::ClaudeCode {
-            String::new()
-        } else {
-            format!(" --client {client_arg}")
-        };
+        let suffix = format!(" --client {client_arg}");
         for path in hook_files(c, home) {
             files.edit(&path, |raw| {
                 let mut root = parse(&path, raw)?;
@@ -1057,9 +1541,11 @@ pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
                 }
                 Format::Toml => {
                     let mut doc = parse_toml(&path, Some(raw))?;
+                    let ours = toml_argv(&doc).is_some_and(|a| is_ours(&a));
                     if let Some(servers) = doc
                         .get_mut("mcp_servers")
                         .and_then(|s| s.as_table_like_mut())
+                        && ours
                     {
                         servers.remove("mentedb");
                     }
@@ -1072,7 +1558,7 @@ pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
         files.edit(&path, |raw| {
             let Some(raw) = raw else { return Ok(None) };
             let mut root = parse(&path, Some(raw))?;
-            remove_hooks(&mut root);
+            remove_hooks(&mut root, is_our_hook);
             Ok(Some(print_json(root)))
         })?;
     }
@@ -1090,10 +1576,35 @@ pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
     Ok(files.changes())
 }
 
+/// Where Claude Code keeps servers added with `claude mcp add`.
+pub fn claude_state_file(folder: &Path, home: &Path) -> PathBuf {
+    if folder == home.join(".claude") {
+        home.join(".claude.json")
+    } else {
+        folder.join(".claude.json")
+    }
+}
+
+/// Whether MenteDB's hosted server was added to Claude Code by hand.
+pub fn hosted_server(file: &Path) -> bool {
+    read_settings(file).ok().flatten().is_some_and(|root| {
+        let servers = root.get("mcpServers").and_then(Value::as_object);
+        servers
+            .into_iter()
+            .flatten()
+            .any(|(_, e)| e["url"].as_str().is_some_and(|u| u.starts_with(HOSTED)))
+    })
+}
+
 /// Remove our server, and the objects around it that this leaves empty.
 fn take_out(map: &mut Map<String, Value>, keys: &[&str]) {
     let Some((first, rest)) = keys.split_first() else {
-        map.shift_remove("mentedb");
+        if map
+            .get("mentedb")
+            .is_some_and(|e| someone_elses(e).is_none())
+        {
+            map.shift_remove("mentedb");
+        }
         return;
     };
     if let Some(inner) = map.get_mut(*first).and_then(Value::as_object_mut) {
@@ -1244,17 +1755,23 @@ pub fn ensure_hooks_current(state_dir: &Path) -> Vec<String> {
     let Some(home) = crate::home_dir().map(PathBuf::from) else {
         return updated;
     };
+    let Ok(_alone) = alone() else {
+        return updated;
+    };
     for path in hook_files(client(ClientId::ClaudeCode), &home) {
-        let commands = our_commands(&path);
         // With the command line already there, so that this never moves an
         // install from an account to the local database or back.
-        let Some(command) = commands
-            .first()
-            .and_then(|c| c.rsplit_once(" hook "))
-            .map(|(program, _)| program.to_string())
-        else {
+        let Some((command, memory)) = our_commands(&path).into_iter().find_map(|c| {
+            let hook = our_hook(&c).filter(|h| h.as_written)?;
+            let (program, _) = c.rsplit_once(" hook ")?;
+            Some((program.to_string(), hook.memory))
+        }) else {
             continue;
         };
+        // The plugin brings its own.
+        if crate::claude_code::plugin_on(&path, memory) {
+            continue;
+        }
         let mut files = Files::default();
         let planned = files.edit(&path, |raw| {
             let mut root = parse(&path, raw)?;
@@ -1347,7 +1864,7 @@ mod tests {
         assert!(command_of(&stop[0]).ends_with("mentedb-mcp --local hook stop"));
         assert_eq!(root["hooks"].as_object().unwrap().len(), 8);
         let mut root = root;
-        remove_hooks(&mut root);
+        remove_hooks(&mut root, is_our_hook);
         assert_eq!(
             Value::Object(root),
             json!({"model":"x","hooks":{"Stop":[{"hooks":[
@@ -1440,15 +1957,71 @@ mod tests {
     }
 
     #[test]
-    fn plugins_are_told_apart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        std::fs::write(
-            &path,
-            r#"{"enabledPlugins":{"mentedb@mentedb":false,"mentedb-local@mentedb":true}}"#,
-        )
-        .unwrap();
-        assert!(!claude_plugin_on(&path, "mentedb"));
-        assert!(claude_plugin_on(&path, "mentedb-local"));
+    fn only_commands_that_run_this_program_are_ours() {
+        let written = [
+            "npx -y mentedb-mcp@latest hook stop",
+            "/usr/local/bin/mentedb-mcp hook user-prompt",
+            "'/h/My Files/mentedb-mcp' --local --data-dir '/d e' --claude-facts hook stop",
+            "\"C:/Users/A B/mentedb-mcp.exe\" --local hook pre-compact",
+            r"C:\Users\a\mentedb-mcp.exe --local hook stop",
+            r"'/h/it'\''s/mentedb-mcp' --local hook stop",
+        ];
+        for c in written {
+            assert!(our_hook(c).is_some_and(|h| h.as_written), "{c}");
+        }
+        let changed = [
+            "A=1 npx -y mentedb-mcp@latest hook stop",
+            "npx mentedb-mcp@0.5.40 hook stop",
+            "mentedb-mcp --verbose hook stop",
+        ];
+        for c in changed {
+            assert!(our_hook(c).is_some_and(|h| !h.as_written), "{c}");
+        }
+        let foreign = [
+            "cd ~/src/mentedb-mcp && ./lint hook stop",
+            "other-tool --watch mentedb-mcp hook stop",
+            "npx -y mentedb-mcp@latest hook stop && notify done",
+            "npx -y mentedb-mcp@latest hook lint",
+            "mentedb-mcp doctor",
+            "'mentedb-mcp hook stop",
+        ];
+        for c in foreign {
+            assert!(our_hook(c).is_none(), "{c}");
+        }
+        let script = "cd /x && mentedb-mcp --local hook stop";
+        assert_eq!(runs_our_hook(script), Some(Memory::Local));
+        let lint = "cd ~/src/mentedb-mcp && ./lint hook run";
+        assert_eq!(runs_our_hook(lint), None);
+    }
+
+    #[test]
+    fn what_a_person_changed_is_not_what_setup_wrote() {
+        let ours = json!({
+            "type": "command",
+            "command": "npx -y mentedb-mcp@latest hook pre-tool-use",
+            "timeout": 5,
+        });
+        let group = |g: Value| g.as_object().unwrap().clone();
+        let plain = group(json!({"matcher":"Bash","hooks":[ours]}));
+        assert!(written_by_setup("PreToolUse", &plain, &ours));
+        let mut slower = ours.clone();
+        slower["timeout"] = json!(9);
+        assert!(!written_by_setup("PreToolUse", &plain, &slower));
+        let narrow = group(json!({"matcher":"Write","hooks":[ours]}));
+        assert!(!written_by_setup("PreToolUse", &narrow, &ours));
+        assert!(!written_by_setup("PostToolUse", &plain, &ours));
+    }
+
+    #[test]
+    fn setup_leaves_what_a_person_changed() {
+        let mine = "MENTEDB_HOOK_RECALL_BUDGET_MS=3000 npx -y mentedb-mcp@latest hook stop";
+        let raw = json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":mine}]}]}});
+        let root = setup(&raw.to_string(), &npx(), true);
+        assert_eq!(root["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(root["hooks"]["Stop"][0]["hooks"][0]["command"], mine);
+        // It uses the other memory: ours goes beside it.
+        let root = setup(&raw.to_string(), &local(), true);
+        assert_eq!(root["hooks"]["Stop"][0]["hooks"][0]["command"], mine);
+        assert_eq!(root["hooks"]["Stop"].as_array().unwrap().len(), 2);
     }
 }

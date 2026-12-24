@@ -1,0 +1,819 @@
+#!/usr/bin/env node
+// Every way to install MenteDB in Claude Code, and every pair of them: a real
+// mentedb-mcp binary, a stand-in for Claude Code that runs the hooks the way it
+// does, and a stand-in for the cloud. Clean homes, no account, no network.
+//
+//   node scripts/test-install.mjs <path to mentedb-mcp> [only tests matching this]
+//   node scripts/test-install.mjs <path to mentedb-mcp> --survey   what happens, without judging it
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawn, spawnSync } from "node:child_process";
+
+const windows = process.platform === "win32";
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const source = path.resolve(process.argv[2]);
+const survey = process.argv.includes("--survey");
+const only = !survey && process.argv[3];
+const version = spawnSync(source, ["--version"], { encoding: "utf8" }).stdout.trim().split(" ").pop();
+const exe = windows ? "mentedb-mcp.exe" : "mentedb-mcp";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "mentedb install "));
+const realHome = fs.realpathSync(os.homedir());
+const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const write = (file, value) => {
+  assert.ok(path.resolve(file).startsWith(root), `outside the test folder: ${file}`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value, null, 2));
+};
+
+// ---- a stand-in for the cloud ----------------------------------------------
+
+const cloud = { calls: [], turns: [], valid: true };
+const words = (s) => new Set(s.toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+const server = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const answer = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
+    const call = body ? JSON.parse(body) : {};
+    cloud.calls.push({ url: req.url, name: call.name, body });
+    if (!cloud.valid || req.headers.authorization !== "Bearer mdb_invented") return answer(401, {});
+    if (req.url === "/api/me") return answer(200, { email: "someone@example.com", plan: "free" });
+    const tool = (value) => answer(200, { content: [{ type: "text", text: JSON.stringify(value) }], is_error: false });
+    const args = call.arguments || {};
+    if (call.name === "process_turn") cloud.turns.push(`${args.user_message} ${args.assistant_response}`);
+    if (call.name === "get_session_context") return tool({ profile: null, always: [] });
+    if (call.name === "get_injection_context") {
+      const asked = words(args.message || args.query);
+      const found = cloud.turns.filter((t) => [...words(t)].filter((w) => asked.has(w)).length > 1);
+      return tool({ memories: found.map((content, i) => ({ id: `c${i}`, content, memory_type: "semantic", score: 1 })), pain: [] });
+    }
+    return tool({});
+  });
+});
+const cloudUrl = await new Promise((r) => server.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${server.address().port}`)));
+
+// ---- a computer --------------------------------------------------------------
+
+// npx, without npm and the network: runs the program under test.
+const bin = path.join(root, "bin");
+write(path.join(bin, "npx"), `#!/bin/sh\nshift 2\nnpm_execpath=npx exec '${source.replaceAll("\\", "/")}' "$@"\n`);
+fs.chmodSync(path.join(bin, "npx"), 0o755);
+const bash = windows ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/sh";
+
+const clean = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !/^(MENTEDB_|OPENAI_|ANTHROPIC_|CLAUDE|HF_|CODEX_|COPILOT_|CLINE_|DEVIN_|GROK_|XDG_|npm_|.*_proxy$)/i.test(k)),
+);
+
+let made = 0;
+let failed = 0;
+class Computer {
+  constructor({ config, key, login } = {}) {
+    this.home = path.join(root, `home ${++made}`);
+    this.data = path.join(this.home, ".mentedb");
+    this.config = path.join(this.home, config || ".claude");
+    this.settings = path.join(this.config, "settings.json");
+    this.project = path.join(this.home, "work", "demo");
+    this.outputs = [];
+    fs.mkdirSync(this.project, { recursive: true });
+    this.vars = config ? { CLAUDE_CONFIG_DIR: this.config } : {};
+    if (key) this.vars.MENTEDB_API_KEY = "mdb_invented";
+    if (login) this.login();
+  }
+  login() {
+    write(path.join(this.data, "cloud.json"), { active_account: "a", accounts: { a: { api_key: "mdb_invented", cloud_url: cloudUrl } } });
+  }
+  env(extra = {}) {
+    const env = {
+      ...clean,
+      HOME: this.home,
+      USERPROFILE: this.home,
+      APPDATA: path.join(this.home, "AppData", "Roaming"),
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      MENTEDB_API_URL: cloudUrl,
+      MENTEDB_NPM_REGISTRY: "http://127.0.0.1:1",
+      HTTPS_PROXY: "http://127.0.0.1:1",
+      MENTEDB_FORCE_HASH_EMBEDDINGS: "1",
+      ...this.vars,
+      ...extra,
+    };
+    // The one thing that must never happen here.
+    assert.ok(env.HOME.startsWith(root) && env.HOME !== realHome);
+    if (env.CLAUDE_CONFIG_DIR) assert.ok(env.CLAUDE_CONFIG_DIR.startsWith(root));
+    return env;
+  }
+  start(program, args, { input = "", extra } = {}) {
+    const began = performance.now();
+    return new Promise((resolve, reject) => {
+      const child = spawn(program, args, { env: this.env(extra), cwd: this.project });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (err += d));
+      const limit = setTimeout(() => (child.kill("SIGKILL"), reject(new Error(`${args.join(" ")} did not finish\n${out}${err}`))), 120000);
+      child.on("error", reject);
+      child.on("close", (code) => (clearTimeout(limit), resolve({ code, out, err, ms: performance.now() - began })));
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    });
+  }
+  // The way a person runs it, through npx.
+  async cli(...args) {
+    const r = await this.start(source, args, { extra: { npm_execpath: "npx" } });
+    r.all = r.out + r.err;
+    return r;
+  }
+  async ok(...args) {
+    const r = await this.cli(...args);
+    assert.equal(r.code, 0, `${args.join(" ")}\n${r.all}`);
+    return r;
+  }
+
+  // What `/plugin install` leaves behind.
+  plugin(name, { on = true, file = this.settings } = {}) {
+    const id = `${name}@mentedb`;
+    const from = path.join(repo, name === "mentedb" ? "plugin" : "plugin-local");
+    const at = path.join(this.config, "plugins", "cache", "mentedb", name, "1");
+    fs.cpSync(from, at, { recursive: true });
+    if (name === "mentedb-local") {
+      write(path.join(at, "launcher", "release.json"), { version, integrity: {} });
+      const program = path.join(this.data, "bin", `mcp-${process.platform}-${process.arch}-${version}`, "package", "bin", exe);
+      if (!fs.existsSync(program)) {
+        fs.mkdirSync(path.dirname(program), { recursive: true });
+        fs.copyFileSync(source, program);
+        fs.chmodSync(program, 0o755);
+      }
+    }
+    const records = path.join(this.config, "plugins", "installed_plugins.json");
+    const installed = fs.existsSync(records) ? read(records) : { version: 2, plugins: {} };
+    installed.plugins[id] = [{ scope: "user", installPath: at, version: "1" }];
+    write(records, installed);
+    const s = fs.existsSync(file) ? read(file) : {};
+    s.enabledPlugins = { ...s.enabledPlugins, [id]: on };
+    write(file, s);
+  }
+
+  // The hooks Claude Code would run: settings merged, the same handler in two
+  // settings files once, a plugin's copy apart from them.
+  hooks(event) {
+    const files = [this.settings, path.join(this.project, ".claude", "settings.json"), path.join(this.project, ".claude", "settings.local.json")];
+    const all = files.filter((f) => fs.existsSync(f)).flatMap((f) => {
+      try {
+        return [read(f)];
+      } catch {
+        return []; // Claude Code ignores a file it cannot read, too
+      }
+    });
+    const found = new Map();
+    const take = (from, root) => {
+      for (const h of (from?.[event] || []).flatMap((g) => g.hooks)) found.set(`${root}${h.command}${h.args}`, { ...h, root });
+    };
+    for (const s of all) take(s.hooks, "");
+    const plugins = Object.assign({}, ...all.map((s) => s.enabledPlugins));
+    const records = path.join(this.config, "plugins", "installed_plugins.json");
+    for (const [id, on] of Object.entries(plugins)) {
+      const at = on && fs.existsSync(records) && read(records).plugins[id]?.[0].installPath;
+      if (at) take(read(path.join(at, "hooks", "hooks.json")).hooks, at);
+    }
+    return [...found.values()];
+  }
+  async fire(event, payload, extra = {}) {
+    const input = JSON.stringify({ session_id: "s", cwd: this.project, hook_event_name: event, ...payload });
+    const runs = this.hooks(event).map((h) => {
+      const vars = { CLAUDE_PROJECT_DIR: this.project, ...(h.root && { CLAUDE_PLUGIN_ROOT: h.root }), ...extra };
+      const resolved = (s) => s.replaceAll("${CLAUDE_PLUGIN_ROOT}", h.root);
+      return h.args
+        ? this.start(h.command === "node" ? process.execPath : h.command, h.args.map(resolved), { input, extra: vars })
+        : this.start(bash, ["-c", resolved(h.command)], { input, extra: vars });
+    });
+    const results = await Promise.all(runs);
+    for (const r of results) {
+      assert.equal(r.code, 0, `${event}: ${r.err}`);
+      this.outputs.push(r.out);
+    }
+    return results.filter((r) => r.out.trim());
+  }
+  // What the person sees of a set of hooks.
+  static said(results) {
+    return results.flatMap((r) => {
+      try {
+        return JSON.parse(r.out).systemMessage || [];
+      } catch {
+        return [];
+      }
+    });
+  }
+  async session(id, source = "startup") {
+    return this.fire("SessionStart", { session_id: id, source });
+  }
+  async turn(id, prompt, reply) {
+    const asked = await this.fire("UserPromptSubmit", { session_id: id, prompt });
+    await this.fire("Stop", { session_id: id, last_assistant_message: reply });
+    return asked;
+  }
+  get daemon() {
+    try {
+      return read(path.join(this.database || this.data, "daemon.json"));
+    } catch {
+      return null;
+    }
+  }
+  async local() {
+    const i = this.daemon;
+    if (!i) return [];
+    const ask = async (route) =>
+      (await fetch(`http://127.0.0.1:${i.port}${route}`, { method: "POST", headers: { "x-mentedb-token": i.token, "content-type": "application/json" }, body: "{}" })).json();
+    await ask("/v1/flush");
+    return (await ask("/v1/export")).memories.map((m) => m.content);
+  }
+
+  // Tell it something, end the session, ask in the next one. How often it was
+  // stored where, and how often it came back.
+  async remembers(tag = `heron${made}`) {
+    const id = `${tag}-${Math.random().toString(36).slice(2, 8)}`;
+    cloud.turns = [];
+    const first = await this.session(`${id}-a`);
+    await this.turn(`${id}-a`, `The lighthouse keeper of our village is called ${tag}.`, `Noted, the keeper is ${tag}.`);
+    let kept = [];
+    for (let i = 0; i < 40 && !kept.length; i++) {
+      kept = (await this.local().catch(() => [])).filter((m) => m.includes(`keeper is ${tag}`));
+      if (cloud.turns.length) break;
+      if (!kept.length) await sleep(100);
+    }
+    const second = await this.session(`${id}-b`);
+    const asked = await this.fire("UserPromptSubmit", { session_id: `${id}-b`, prompt: "What is the lighthouse keeper of our village called?" });
+    kept = (await this.local().catch(() => [])).filter((m) => m.includes(`keeper is ${tag}`));
+    return {
+      local: kept.length,
+      cloud: cloud.turns.filter((t) => t.includes(tag)).length,
+      recalled: asked.filter((r) => r.out.includes(tag)).length,
+      first: Computer.said(first),
+      second: Computer.said(second),
+    };
+  }
+  async off() {
+    const i = this.daemon;
+    if (i) try { process.kill(i.pid, "SIGTERM"); } catch {}
+  }
+}
+
+const machines = [];
+const computer = (options) => {
+  const c = new Computer(options);
+  machines.push(c);
+  return c;
+};
+const ways = {
+  "setup cloud": (c) => c.ok("setup", "claude-code"),
+  "setup local": (c) => c.ok("setup", "claude-code", "--local"),
+  "cloud plugin": (c) => c.plugin("mentedb"),
+  "local plugin": (c) => c.plugin("mentedb-local"),
+};
+
+// ---- what has to be true ---------------------------------------------------------
+
+const CLOUD = "npx -y mentedb-mcp@latest hook stop";
+const once = (r, where, note = "") =>
+  assert.deepEqual([r.local, r.cloud, r.recalled], where === "local" ? [1, 0, 1] : [0, 1, 1], `not once in ${where} ${note}`);
+const nothing = (r, note) => assert.deepEqual([r.local, r.cloud, r.recalled], [0, 0, 0], note);
+const commands = (c, file = c.settings) =>
+  fs.existsSync(file) ? Object.values(read(file).hooks || {}).flat().flatMap((g) => g.hooks.map((h) => h.command)) : [];
+const ours = (c) => commands(c).filter((x) => x.includes("mentedb-mcp"));
+const text = (file) => fs.readFileSync(file, "utf8");
+const TWICE = /set up twice.*use local.*use cloud.*Nothing is moved or deleted/s;
+const kinds = (way) => (way.includes("local") ? "local" : "cloud");
+
+const checks = {
+  async "every way and every pair: a message is stored and recalled once"() {
+    const names = Object.keys(ways);
+    const rows = [...names.map((n) => [n]), ...names.flatMap((a) => names.map((b) => [a, b]))];
+    for (const row of rows) {
+      const c = computer({ login: true });
+      for (const way of row) await ways[way](c);
+      const r = await c.remembers();
+      const where = row.some((w) => kinds(w) === "local") ? "local" : "cloud";
+      once(r, where, row.join(" then "));
+      assert.ok(r.first.length <= 1 && r.second.length === 0, `${row}: said ${JSON.stringify([r.first, r.second])}`);
+      await c.off();
+    }
+  },
+
+  async "both on: nothing leaves the computer until the person chooses, and they are told once"() {
+    for (const row of [["setup local", "cloud plugin"], ["local plugin", "cloud plugin"], ["cloud plugin", "setup local"], ["setup cloud", "local plugin"]]) {
+      const c = computer({ login: true });
+      for (const way of row) await ways[way](c);
+      cloud.calls = [];
+      const r = await c.remembers();
+      once(r, "local", row);
+      assert.equal(r.first.length, 1, row);
+      assert.match(r.first[0], TWICE);
+      assert.deepEqual(r.second, []);
+      assert.deepEqual(cloud.calls, [], `${row}: something went to the cloud`);
+      const d = await c.cli("doctor");
+      assert.equal(d.code, 1, d.all);
+      assert.match(d.all, /both on.*use local.*use cloud/s);
+      assert.doesNotMatch(d.all, /healthy/);
+      await c.off();
+    }
+  },
+
+  async "use local and use cloud leave one, and can be changed again"() {
+    for (const row of [["setup local", "cloud plugin"], ["local plugin", "cloud plugin"], ["cloud plugin", "setup local"], ["setup cloud", "local plugin"]]) {
+      const c = computer({ login: true });
+      for (const way of row) await ways[way](c);
+      for (const want of ["cloud", "local", "cloud"]) {
+        const was = commands(c).some((x) => x.includes("--local") === (want === "cloud"));
+        const { all } = await c.ok("use", want);
+        if (was) assert.match(all, /Took out the hooks|now it uses/, `${row} use ${want} does not say what it changed`);
+        const r = await c.remembers(`${want}bird${made}${Math.random().toString(36).slice(2, 5)}`);
+        once(r, want, `${row} use ${want}`);
+        assert.deepEqual(r.first, [], `${row} use ${want}`);
+        const d = await c.ok("doctor");
+        assert.match(d.all, /healthy/);
+      }
+      await c.off();
+    }
+  },
+
+  async "use cloud needs an account"() {
+    const c = computer();
+    await ways["setup local"](c);
+    const before = text(c.settings);
+    const r = await c.cli("use", "cloud");
+    assert.equal(r.code, 1);
+    assert.match(r.all, /not signed in.*login/s);
+    assert.equal(text(c.settings), before);
+  },
+
+  async "a choice holds where the other one cannot be switched off"() {
+    const c = computer({ login: true });
+    await ways["setup cloud"](c);
+    c.plugin("mentedb-local", { file: path.join(c.project, ".claude", "settings.json") });
+    once(await c.remembers(), "local", "plugin of the project");
+    c.plugin("mentedb-local");
+    await c.ok("use", "cloud");
+    // The project still has it on, which counts more than the person's file.
+    const r = await c.remembers(`dove${made}`);
+    once(r, "cloud", "only the project has it now");
+    assert.deepEqual(r.first, []);
+    const mine = `MINE=1 ${CLOUD}`;
+    const d = computer({ login: true });
+    write(d.settings, { hooks: { Stop: [{ hooks: [{ type: "command", command: mine }] }] } });
+    await ways["setup local"](d);
+    await d.ok("use", "cloud");
+    assert.ok(commands(d).includes(mine));
+    assert.ok(!commands(d).some((x) => x.includes("--local")));
+  },
+
+  async "a choice ends with the install it was for"() {
+    const c = computer({ login: true });
+    await ways["setup local"](c);
+    await ways["cloud plugin"](c);
+    await c.ok("use", "cloud");
+    c.plugin("mentedb", { on: false });
+    await ways["setup local"](c);
+    await c.session("between");
+    await ways["cloud plugin"](c);
+    const r = await c.remembers();
+    once(r, "local");
+    assert.match(r.first[0], TWICE);
+  },
+
+  async "hooks of an earlier setup go when the plugin does the job, and only those"() {
+    for (const kind of ["cloud", "local"]) {
+      const c = computer({ login: true });
+      const stranger = { type: "command", command: "cd ~/src/mentedb-mcp && ./lint hook stop" };
+      const mine = { type: "command", command: "true" };
+      write(c.settings, { model: "opus", hooks: { Stop: [{ hooks: [mine] }], PreToolUse: [{ matcher: "Write", hooks: [stranger] }] }, env: { A: "1" } });
+      const original = text(c.settings);
+      await ways[`setup ${kind}`](c);
+      c.plugin(kind === "local" ? "mentedb-local" : "mentedb");
+      const before = text(c.settings);
+      const d = await c.cli("doctor");
+      assert.equal(d.code, 1);
+      assert.match(d.all, /earlier setup.*doctor --fix/s);
+      const said = Computer.said(await c.session("x"));
+      assert.equal(said.length, 1);
+      assert.match(said[0], /took out the hooks of an earlier setup/);
+      assert.ok(!said[0].includes("\n"));
+      const after = read(c.settings);
+      delete after.enabledPlugins;
+      assert.deepEqual(after, JSON.parse(original));
+      assert.equal(text(`${c.settings}.mentedb-backup`), before);
+      assert.deepEqual(Computer.said(await c.session("y")), []);
+      assert.match((await c.ok("doctor")).all, /healthy/);
+      await c.off();
+    }
+  },
+
+  async "setup adds nothing where a plugin does the job"() {
+    for (const [plugin, args, says] of [
+      ["mentedb", [], /plugin mentedb does this/],
+      ["mentedb-local", ["--local"], /plugin mentedb-local does this/],
+      ["mentedb-local", [], /stays that way.*use cloud/s],
+    ]) {
+      const c = computer({ login: true });
+      c.plugin(plugin);
+      const before = text(c.settings);
+      const r = await c.ok("setup", "claude-code", ...args);
+      assert.match(r.all, says);
+      assert.equal(text(c.settings), before, `${plugin} ${args}`);
+    }
+  },
+
+  async "doctor --fix does the same repair"() {
+    const c = computer({ login: true });
+    await ways["setup cloud"](c);
+    await ways["cloud plugin"](c);
+    const r = await c.ok("doctor", "--fix");
+    assert.match(r.all, /Took out the hooks.*healthy/s);
+    assert.deepEqual(ours(c), []);
+    assert.match((await c.ok("doctor", "--fix")).all, /Nothing to repair/);
+  },
+
+  async "what a person wrote or changed is never touched"() {
+    const own = {
+      Stop: [{ hooks: [{ type: "command", command: `MENTEDB_HOOK_RECALL_BUDGET_MS=3000 ${CLOUD}` }] }],
+      PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "npx -y mentedb-mcp@latest hook pre-tool-use", timeout: 30 }] }],
+      PostToolUse: [{ hooks: [{ type: "command", command: "cd ~/src/mentedb-mcp && ./lint hook run" }] }],
+    };
+    const has = (c, when) => {
+      const now = read(c.settings).hooks;
+      for (const [event, [group]] of Object.entries(own)) {
+        assert.ok((now[event] || []).some((g) => JSON.stringify(g) === JSON.stringify(group)), `${event} after ${when}`);
+      }
+    };
+    const c = computer({ login: true });
+    write(c.settings, { hooks: own });
+    for (const step of [["setup", "claude-code"], ["update", "claude-code"], ["setup", "claude-code", "--local"], ["use", "cloud"], ["use", "local"], ["doctor", "--fix"]]) {
+      await c.cli(...step);
+      has(c, step.join(" "));
+    }
+    for (const kind of ["mentedb", "mentedb-local"]) {
+      c.plugin(kind);
+      await c.session(kind);
+      has(c, kind);
+    }
+    await c.ok("uninstall", "claude-code");
+    assert.ok(commands(c).includes(own.PostToolUse[0].hooks[0].command));
+  },
+
+  async "a settings file that cannot be read is left alone, and said"() {
+    const broken = '{ "model": "opus", }';
+    for (const step of [["setup", "claude-code"], ["setup", "claude-code", "--local"], ["use", "local"], ["uninstall", "claude-code"], ["doctor"], ["doctor", "--fix"]]) {
+      const c = computer({ login: true });
+      write(c.settings, broken);
+      const r = await c.cli(...step);
+      assert.equal(r.code, 1, step.join(" "));
+      assert.match(r.all, /settings\.json/);
+      assert.equal(text(c.settings), broken);
+      assert.ok(!fs.existsSync(`${c.settings}.mentedb-backup`));
+    }
+  },
+
+  async "sessions that start at the same moment do not damage the file"() {
+    for (let round = 0; round < 4; round++) {
+      const c = computer({ login: true });
+      write(c.settings, { model: "opus" });
+      await ways["setup cloud"](c);
+      await ways["cloud plugin"](c);
+      const before = text(c.settings);
+      const all = (await Promise.all([1, 2, 3, 4, 5, 6].map((n) => c.session(`s${n}`)))).flat();
+      assert.equal(Computer.said(all).length, 1);
+      assert.deepEqual(ours(c), []);
+      assert.equal(read(c.settings).model, "opus");
+      assert.equal(text(`${c.settings}.mentedb-backup`), before);
+      const left = fs.readdirSync(c.config).filter((f) => !["settings.json", "settings.json.mentedb-backup", "plugins"].includes(f));
+      assert.deepEqual(left, []);
+    }
+  },
+
+  async "each folder is looked at by itself"() {
+    const c = computer({ login: true, config: ".claude-work" });
+    const home = path.join(c.home, ".claude", "settings.json");
+    write(home, { model: "opus" });
+    write(c.settings, {});
+    await ways["setup cloud"](c);
+    await ways["cloud plugin"](c);
+    const before = text(home);
+    await c.session("x");
+    assert.deepEqual(ours(c), []);
+    assert.equal(text(home), before, "the plugin is not in that folder");
+    assert.equal(commands(c, home).length, 7);
+  },
+
+  async "a plugin that is switched off or not installed does not count"() {
+    const c = computer({ login: true });
+    await ways["setup cloud"](c);
+    c.plugin("mentedb-local", { on: false });
+    c.plugin("mentedb", { on: false });
+    const before = text(c.settings);
+    once(await c.remembers(), "cloud");
+    assert.equal(text(c.settings), before);
+    write(c.settings, { ...read(c.settings), enabledPlugins: { "mentedb-local@mentedb": true } });
+    write(path.join(c.config, "plugins", "installed_plugins.json"), { version: 2, plugins: {} });
+    once(await c.remembers(`wren${made}`), "cloud", "not installed");
+  },
+
+  async "a folder that setup was told to use stays the one"() {
+    const c = computer({ login: true });
+    const other = path.join(c.home, "my memories");
+    await c.ok("setup", "claude-code", "--local", "--data-dir", other);
+    const again = await c.ok("setup", "claude-code", "--local");
+    assert.match(again.all, /Memories stay in .*my memories/);
+    assert.ok(ours(c).every((x) => x.includes("my memories")));
+    c.plugin("mentedb-local");
+    const before = text(c.settings);
+    const said = Computer.said(await c.session("x"));
+    assert.equal(said.length, 1);
+    assert.match(said[0], /my memories.*uninstall/s);
+    assert.equal(text(c.settings), before);
+    c.database = other;
+    once(await c.remembers(), "local");
+  },
+
+  async "nobody signed in: said to the person, and kept for the account"() {
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      const c = computer();
+      await ways[way](c);
+      const r = await c.remembers(`puffin${made}`);
+      nothing(r, way);
+      assert.equal(r.first.length, 1);
+      assert.match(r.first[0], /sign in: npx mentedb-mcp@latest login/);
+      assert.deepEqual(r.second, []);
+      assert.ok(!fs.existsSync(path.join(c.data, "records.db")), "it went into a database here");
+      const d = await c.cli("doctor");
+      assert.equal(d.code, 1);
+      assert.match(d.all, /Nobody is signed in.*login/s);
+      c.login();
+      cloud.turns = [];
+      await c.session("later");
+      await c.turn("later", "The harbour bell rings at seven.", "Noted, at seven.");
+      assert.equal(cloud.turns.filter((t) => t.includes(`puffin${made}`)).length, 1, "it did not arrive, or twice");
+      assert.match((await c.ok("doctor")).all, /healthy/);
+    }
+  },
+
+  async "nobody signed in, with memories here: kept with those, and said once"() {
+    const c = computer();
+    await ways["setup local"](c);
+    await c.remembers();
+    await c.ok("uninstall", "claude-code");
+    await ways["cloud plugin"](c);
+    const r = await c.remembers(`tern${made}`);
+    once(r, "local");
+    assert.equal(r.first.length, 1);
+    assert.match(r.first[0], /kept on this computer.*login.*use local/s);
+    assert.deepEqual(r.second, []);
+  },
+
+  async "who then chooses this computer finds what was said before"() {
+    const c = computer();
+    await ways["cloud plugin"](c);
+    nothing(await c.remembers(`plover${made}`));
+    await c.ok("use", "local");
+    await c.session("later");
+    await c.turn("later", "The harbour bell rings at seven.", "Noted, at seven.");
+    for (let i = 0; i < 40 && !(await c.local()).some((m) => m.includes(`plover${made}`)); i++) await sleep(100);
+    assert.ok((await c.local()).some((m) => m.includes(`plover${made}`)));
+  },
+
+  async "setup without a name looks first, and changes nothing by itself in a pipe"() {
+    // Whatever this computer has must not be found.
+    const extra = { PATH: windows ? process.env.PATH : `${bin}:/usr/bin:/bin` };
+    const run = async (c, ...args) => {
+      const r = await c.start(source, args, { extra: { npm_execpath: "npx", ...extra } });
+      return { ...r, all: r.out + r.err };
+    };
+    const none = computer();
+    let r = await run(none, "setup");
+    assert.equal(r.code, 1);
+    for (const name of ["claude-code", "cursor", "codex", "zed"]) assert.match(r.all, new RegExp(name));
+    const c = computer({ login: true });
+    write(c.settings, {});
+    write(path.join(c.home, ".cursor", "mcp.json"), {});
+    const before = [text(c.settings), text(path.join(c.home, ".cursor", "mcp.json"))];
+    r = await run(c, "setup");
+    assert.equal(r.code, 2);
+    assert.match(r.all, /setup claude-code .*\n.*setup cursor .*\n[^]*Nothing was changed/);
+    assert.deepEqual([text(c.settings), text(path.join(c.home, ".cursor", "mcp.json"))], before);
+    await c.ok("setup", "cursor");
+    r = await run(c, "setup");
+    assert.match(r.all, /setup cursor .*set up already, cloud memory/);
+    r = await run(c, "update");
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual(ours(c), [], "update set up a tool that was not");
+  },
+
+  async "setup without a name asks in a terminal"() {
+    if (windows || spawnSync("python3", ["--version"]).status !== 0) return "no terminal here";
+    const answer = async (c, line, ...args) => {
+      const play = [
+        "import os,pty,sys,time",
+        "pid,fd=pty.fork()",
+        "if pid==0: os.execv(sys.argv[2],sys.argv[2:])",
+        "out=b''; sent=False",
+        "while True:",
+        "  try: d=os.read(fd,4096)",
+        "  except OSError: break",
+        "  if not d: break",
+        "  out+=d",
+        "  if not sent and b'changes nothing: ' in out or not sent and b'[y/N]' in out: os.write(fd,sys.argv[1].encode()); sent=True",
+        "sys.stdout.buffer.write(out); sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))",
+      ].join("\n");
+      return c.start("python3", ["-c", play, line, source, ...args], { extra: { PATH: `${bin}:/usr/bin:/bin`, npm_execpath: "npx" } });
+    };
+    const c = computer({ login: true });
+    write(c.settings, {});
+    let r = await answer(c, "", "setup");
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /Found Claude Code on this computer/);
+    assert.equal(ours(c).length, 7);
+    const cursor = path.join(c.home, ".cursor", "mcp.json");
+    write(cursor, {});
+    r = await answer(c, "\n", "setup");
+    assert.match(r.out, /1 +Claude Code +set up already, cloud memory[^]*2 +Cursor[^]*Nothing was changed/);
+    assert.deepEqual(read(cursor), {});
+    r = await answer(c, "2\n", "setup");
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.ok(read(cursor).mcpServers.mentedb);
+    const l = computer({ login: true });
+    await ways["setup local"](l);
+    r = await answer(l, "\n", "sync");
+    assert.match(r.out, /Nothing was sent/);
+  },
+
+  async "sync after local setup sends nothing by itself"() {
+    const c = computer({ login: true });
+    await ways["setup local"](c);
+    await c.remembers();
+    cloud.calls = [];
+    const r = await c.cli("sync");
+    assert.equal(r.code, 1);
+    assert.match(r.all, /npx mentedb-mcp@latest sync --to-cloud/);
+    assert.deepEqual(cloud.calls, []);
+  },
+
+  async "an entry added by hand to another tool stays as it is"() {
+    const hosted = { mcpServers: { mentedb: { url: "https://api.mentedb.com/mcp", headers: { Authorization: "Bearer x" } }, other: { command: "x" } } };
+    const foreign = { mcpServers: { mentedb: { command: "/opt/thing", args: ["--serve"] } } };
+    for (const [entry, code] of [[hosted, 0], [foreign, 1]]) {
+      const c = computer({ login: true });
+      const file = path.join(c.home, ".cursor", "mcp.json");
+      write(file, entry);
+      const before = text(file);
+      assert.equal((await c.cli("setup", "cursor")).code, code);
+      const r = await c.cli("setup", "cursor", "--local");
+      assert.equal(r.code, 1);
+      assert.match(r.all, /added by hand.*Nothing was changed/s);
+      await c.cli("update", "cursor");
+      await c.cli("doctor", "--fix");
+      await c.cli("uninstall", "cursor");
+      assert.equal(text(file), before);
+    }
+    const c = computer({ login: true });
+    const toml = '[mcp_servers.mentedb]\nurl = "https://api.mentedb.com/mcp"\n';
+    write(path.join(c.home, ".codex", "config.toml"), toml);
+    await c.cli("setup", "codex", "--local");
+    await c.cli("uninstall", "codex");
+    assert.equal(text(path.join(c.home, ".codex", "config.toml")), toml);
+  },
+
+  async "another tool changes sides without a trace of the other"() {
+    const c = computer({ login: true });
+    const file = path.join(c.home, ".cursor", "mcp.json");
+    write(file, { mcpServers: { other: { command: "x" } } });
+    await c.ok("setup", "cursor");
+    await c.ok("use", "local", "cursor");
+    assert.ok(read(file).mcpServers.mentedb.args.includes("--local"));
+    assert.match((await c.ok("setup", "cursor")).all, /stays that way.*use cloud cursor/s);
+    assert.ok(read(file).mcpServers.mentedb.args.includes("--local"));
+    await c.ok("use", "cloud", "cursor");
+    assert.ok(!JSON.stringify(read(file)).includes("--local"));
+    assert.deepEqual(read(file).mcpServers.other, { command: "x" });
+  },
+
+  async "a program that is gone is found and put back"() {
+    const c = computer({ login: true });
+    await ways["setup local"](c);
+    await c.off();
+    const gone = path.join(c.data, "bin", "mcp-old", "package", "bin", "mentedb-mcp");
+    const now = path.join(c.data, "bin", fs.readdirSync(path.join(c.data, "bin"))[0], "package", "bin", exe);
+    write(c.settings, text(c.settings).replaceAll(JSON.stringify(now).slice(1, -1), JSON.stringify(gone).slice(1, -1)));
+    const d = await c.cli("doctor");
+    assert.equal(d.code, 1);
+    assert.match(d.all, /does not exist.*doctor --fix/s);
+    await c.ok("doctor", "--fix");
+    once(await c.remembers(), "local");
+  },
+
+  async "a missing hook is found and put back, at the memory it was for"() {
+    for (const kind of ["cloud", "local"]) {
+      const c = computer({ login: true });
+      await ways[`setup ${kind}`](c);
+      const s = read(c.settings);
+      delete s.hooks.Stop;
+      write(c.settings, s);
+      const d = await c.cli("doctor");
+      assert.equal(d.code, 1);
+      assert.match(d.all, /Stop missing.*doctor --fix/s);
+      await c.ok("doctor", "--fix");
+      once(await c.remembers(), kind);
+    }
+  },
+
+  async "doctor says it when nothing is set up, and what is"() {
+    const none = await computer({ login: true }).cli("doctor");
+    assert.equal(none.code, 1);
+    assert.match(none.all, /not set up in any tool.*setup/s);
+    for (const [way, says] of Object.entries({
+      "setup cloud": /cloud memory, all 7 registered/,
+      "setup local": /local memory, all 7 registered/,
+      "cloud plugin": /cloud memory from the plugin mentedb in/,
+      "local plugin": /local memory from the plugin mentedb-local in/,
+    })) {
+      const c = computer({ login: true });
+      await ways[way](c);
+      if (way === "local plugin") await c.session("x");
+      const r = await c.ok("doctor");
+      assert.match(r.all, says);
+      assert.match(r.all, /healthy/);
+    }
+    cloud.valid = false;
+    try {
+      const c = computer({ login: true });
+      await ways["cloud plugin"](c);
+      const r = await c.cli("doctor");
+      assert.equal(r.code, 1);
+      assert.match(r.all, /no longer valid.*login/s);
+    } finally {
+      cloud.valid = true;
+    }
+  },
+
+  async "output is plain text without private words of ours"() {
+    const c = computer({ login: true });
+    for (const step of [["setup", "claude-code"], ["setup", "claude-code"], ["setup", "claude-code", "--local"], ["use", "cloud"], ["doctor"]]) {
+      const r = await c.cli(...step);
+      assert.doesNotMatch(r.all, /\x1b|MCP|mcp add/, step.join(" "));
+      assert.ok(r.out.trim().split("\n").length <= 16, `${step.join(" ")} is a wall of text:\n${r.out}`);
+    }
+  },
+};
+
+async function tests() {
+  let count = 0;
+  for (const [name, check] of Object.entries(checks)) {
+    if (only && !name.includes(only)) continue;
+    const began = performance.now();
+    try {
+      const skipped = await check();
+      console.log(`ok   ${name}${skipped ? ` (skipped: ${skipped})` : ""} (${Math.round(performance.now() - began)} ms)`);
+      count++;
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${name}\n${e.stack}`);
+    }
+    for (const c of machines) await c.off();
+    cloud.valid = true;
+  }
+  console.log(`\n${count} passed, ${failed} failed`);
+}
+
+async function look() {
+  const names = Object.keys(ways);
+  const rows = [...names.map((n) => [n]), ...names.flatMap((a) => names.filter((b) => b !== a).map((b) => [a, b]))];
+  for (const account of ["login", "none"]) {
+    for (const row of rows) {
+      const c = computer({ login: account === "login" });
+      for (const way of row) await ways[way](c);
+      const r = await c.remembers();
+      const plugins = row.filter((w) => w.includes("plugin")).length;
+      const by = c.hooks("Stop").filter((h) => !h.root).length;
+      console.log([row.join(" then "), account, `stored local ${r.local} cloud ${r.cloud}`, `recalled ${r.recalled}`,
+        `hooks ${by}+${plugins}`, r.first.concat(r.second).join(" / ") || "person sees nothing"].join(" | "));
+      await c.off();
+    }
+  }
+}
+
+try {
+  if (survey) await look();
+  else await tests();
+} catch (e) {
+  failed++;
+  console.error(e.stack);
+} finally {
+  for (const c of machines) await c.off();
+  await sleep(500);
+  server.close();
+  if (process.env.KEEP) console.log(root);
+  else fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+process.exit(failed ? 1 : 0);

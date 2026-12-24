@@ -10,9 +10,11 @@ use std::time::Duration;
 use anyhow::Context;
 use serde_json::json;
 
-use crate::clients::{self, ClientId, Launch};
+use crate::claude_code::{self, Did, Folder, NPX};
+use crate::clients::{self, ClientId, Launch, Memory, tilde};
 use crate::daemon_client::{self, LocalDaemonClient, Wait};
 use crate::hook::spool;
+use crate::install::{self, Report};
 use crate::state::{self, Install};
 
 fn home() -> anyhow::Result<PathBuf> {
@@ -87,12 +89,84 @@ fn passed_on(data_dir: &Path, claude_facts: bool) -> anyhow::Result<Vec<String>>
     Ok(args)
 }
 
-pub fn setup(id: ClientId, data_dir: &Path, claude_facts: bool) -> anyhow::Result<()> {
+/// Put the program in its place and say how to start it.
+pub fn launch_installed(data_dir: &Path, claude_facts: bool) -> anyhow::Result<Launch> {
+    let program = installed_program()?;
+    install_program(&program)?;
+    Ok(Launch::local(&program, &passed_on(data_dir, claude_facts)?))
+}
+
+/// Put the program back if it is gone or damaged. Returns whether it was.
+pub fn repair_program(data_dir: &Path) -> anyhow::Result<bool> {
+    let install = Install::load(data_dir);
+    let Some(program) = install.binary.filter(|_| !install.clients.is_empty()) else {
+        return Ok(false);
+    };
+    if crate::model::sha256_file(&program).is_ok_and(|h| Some(h) == install.sha256) {
+        return Ok(false);
+    }
+    remember(data_dir, None)?;
+    Ok(true)
+}
+
+/// Install the program of this version and note it, with a client that uses it.
+fn remember(data_dir: &Path, id: Option<ClientId>) -> anyhow::Result<()> {
+    let program = installed_program()?;
+    install_program(&program)?;
+    let sha256 = crate::model::sha256_file(&program)?;
+    Install::update(data_dir, |i| {
+        i.binary = Some(program);
+        i.sha256 = Some(sha256);
+        if let Some(key) = id.map(|id| clients::key(id).to_string())
+            && !i.clients.contains(&key)
+        {
+            i.clients.push(key);
+        }
+    })?;
+    Ok(())
+}
+
+/// Set a client up for memory on this computer. With `only`, in these of
+/// Claude Code's folders, and there nothing but local memory is left on.
+pub async fn setup(
+    id: ClientId,
+    data_dir: &Path,
+    claude_facts: bool,
+    only: Option<Vec<Folder>>,
+) -> anyhow::Result<()> {
     let home = home()?;
     let name = clients::name(id);
-    println!("\nSetting up local MenteDB for {name}\n");
+    println!("\nMenteDB for {name}, with memory on this computer\n");
+    let switch = only.is_some();
+    let mut folders = Vec::new();
+    if id == ClientId::ClaudeCode {
+        folders = only.unwrap_or_else(|| claude_code::folders(&home));
+    }
+
+    // An earlier setup can have named a folder. Leaving it out now would look
+    // like all memories were gone.
+    let earlier = folders.iter().find_map(Folder::other_data);
+    let earlier = earlier
+        .filter(|_| Some(data_dir) == crate::mentedb_dir().as_deref())
+        .map(Path::to_path_buf);
+    if let Some(dir) = &earlier {
+        println!("  [ok] Memories stay in {}, as before", tilde(dir));
+    }
+    let data_dir = earlier.as_deref().unwrap_or(data_dir);
+    let claude_facts = claude_facts || folders.iter().any(|f| f.found.claude_facts);
+
     let program = installed_program()?;
     let launch = Launch::local(&program, &passed_on(data_dir, claude_facts)?);
+    let plugin_does_it = !folders.is_empty() && folders.iter().all(|f| f.has_plugin(Memory::Local));
+    if plugin_does_it {
+        let _alone = clients::alone()?;
+        let steps = claude_code::plan(Memory::Local, &launch, true, switch, folders)?;
+        install::apply(steps, Memory::Local, switch)?;
+        forget_waiting();
+        println!("\nNothing else to do.");
+        return Ok(());
+    }
+
     let by_hand = || {
         clients::manual_entry(id, &launch)
             .map(|entry| {
@@ -102,8 +176,16 @@ pub fn setup(id: ClientId, data_dir: &Path, claude_facts: bool) -> anyhow::Resul
     };
     // Before anything is installed: a settings file that cannot be changed is
     // better known now than after a download.
-    clients::plan_setup(id, &home, &launch, true)
-        .map_err(|e| anyhow::anyhow!("{e}{}", by_hand()))?;
+    if id == ClientId::ClaudeCode {
+        let looked_at = folders.iter().map(Folder::again).collect();
+        claude_code::plan(Memory::Local, &launch, true, switch, looked_at).map(|_| ())
+    } else {
+        clients::plan_setup(id, &home, &launch, true).map(|_| ())
+    }
+    .map_err(|e| match e.downcast_ref::<clients::Taken>() {
+        Some(_) => e,
+        None => anyhow::anyhow!("{e}{}", by_hand()),
+    })?;
 
     let copied = install_program(&program)?;
     // From here on the installed program does the work, so what is proven is
@@ -123,43 +205,70 @@ pub fn setup(id: ClientId, data_dir: &Path, claude_facts: bool) -> anyhow::Resul
         anyhow::bail!("Setup stopped. No settings of {name} were changed.");
     }
 
-    for change in clients::plan_setup(id, &home, &launch, true)? {
-        change.apply()?;
-        println!("  [ok] {}", change.path.display());
-    }
-    let sha256 = crate::model::sha256_file(&program)?;
-    Install::update(data_dir, |i| {
-        i.binary = Some(program.clone());
-        i.sha256 = Some(sha256);
-        let key = clients::key(id).to_string();
-        if !i.clients.contains(&key) {
-            i.clients.push(key);
+    let mut changed = false;
+    {
+        let _alone = clients::alone()?;
+        if id == ClientId::ClaudeCode {
+            let now = folders.iter().map(Folder::again).collect();
+            let steps = claude_code::plan(Memory::Local, &launch, true, switch, now)?;
+            changed = steps
+                .iter()
+                .any(|s| s.change.is_some() && !matches!(s.did, Did::Plugin(_)));
+            install::apply(steps, Memory::Local, switch)?;
+        } else {
+            for change in clients::plan_setup(id, &home, &launch, true)? {
+                change.apply()?;
+                println!("  [ok] Added to {}", tilde(&change.path));
+                changed = true;
+            }
+            if !changed && clients::has_known_place(id, &home) {
+                println!("  [ok] Already set up");
+            }
         }
-    })?;
+    }
+    remember(data_dir, Some(id))?;
+    forget_waiting();
 
-    println!("\nReady. Memories stay in {}.\n", data_dir.display());
-    let known = clients::has_known_place(id, &home);
-    if !known {
+    println!("\nReady. Memories stay in {}.\n", tilde(data_dir));
+    if !clients::has_known_place(id, &home) {
         println!(
             "Where {name} keeps its settings on this system is not documented.{}\n",
             by_hand()
         );
+        changed = true;
     }
-    for step in clients::next_steps(id) {
-        println!("  - {step}");
+    if changed {
+        install::next_steps(id, "Next: ");
+    } else {
+        println!("Nothing else to do.");
     }
-    if id == ClientId::ClaudeCode {
-        let args = launch.args.join(" ");
-        println!("  - Optional, to ask Claude to search, save or forget memories:");
-        println!(
-            "    claude mcp add --scope user mentedb -- \"{}\" {args} --with-hooks",
-            program.display()
-        );
+    println!("To check it any time: {NPX} doctor");
+    Ok(())
+}
+
+/// What was said while nobody was signed in waits for an account. Who now
+/// chooses this computer, and still has none, gets it here.
+fn forget_waiting() {
+    if crate::load_cloud_credentials().is_none()
+        && let Some(dir) = crate::mentedb_dir()
+    {
+        std::fs::remove_file(dir.join(crate::hook::WAITING)).ok();
     }
-    println!(
-        "\nCheck it any time with: \"{}\" doctor --local",
-        program.display()
-    );
+}
+
+/// A client uses an account from now on. Memories here are kept.
+pub async fn forget_client(id: ClientId, home: &Path, data_dir: &Path) -> anyhow::Result<()> {
+    if state::local_dir(data_dir).exists() {
+        let key = clients::key(id);
+        Install::update(data_dir, |i| i.clients.retain(|c| c != key))?;
+    }
+    let local_left = claude_code::folders(home)
+        .iter()
+        .any(|f| f.uses(Memory::Local))
+        || !Install::load(data_dir).clients.is_empty();
+    if !local_left && let Some((info, _)) = daemon_client::running(data_dir).await {
+        daemon_client::stop(data_dir, &info).await?;
+    }
     Ok(())
 }
 
@@ -281,6 +390,8 @@ pub async fn stop(data_dir: &Path) -> anyhow::Result<()> {
 /// user named.
 const DATABASE_FILES: &[&str] = &[
     "LOCK",
+    "claude-code.json",
+    "claude-code.lock",
     "cognitive",
     "consolidated_at",
     "consolidated_at.tmp",
@@ -306,6 +417,7 @@ const DATABASE_FILES: &[&str] = &[
     "records_map.bin",
     "salience_bounds.bin",
     "scope_counts.json",
+    "settings.lock",
     "spool.jsonl",
     "spool.lock",
     "sync_state.json",
@@ -329,6 +441,7 @@ pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyh
         );
     }
 
+    let alone = clients::alone()?;
     let changes = clients::plan_removal(id, &home)?;
     if changes.is_empty() {
         println!("{name} has no MenteDB entries.");
@@ -337,6 +450,7 @@ pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyh
         change.apply()?;
         println!("  [removed] MenteDB from {}", change.path.display());
     }
+    drop(alone);
     if state::local_dir(data_dir).exists() {
         Install::update(data_dir, |i| i.clients.retain(|c| c != key))?;
     }
@@ -415,33 +529,6 @@ pub fn is_local(flag: bool, data_dir: &Path) -> bool {
     flag || crate::load_cloud_credentials().is_none() || !Install::load(data_dir).clients.is_empty()
 }
 
-#[derive(Default)]
-struct Report {
-    problems: usize,
-}
-
-impl Report {
-    fn ok(&self, text: &str) {
-        println!("  [ok]   {text}");
-    }
-    fn info(&self, text: &str) {
-        println!("  [info] {text}");
-    }
-    fn fail(&mut self, text: &str) {
-        self.problems += 1;
-        println!("  [FAIL] {text}");
-    }
-    fn end(self) -> anyhow::Result<()> {
-        println!();
-        if self.problems == 0 {
-            println!("  Everything looks healthy.");
-            return Ok(());
-        }
-        println!("  {} problem(s) found.", self.problems);
-        std::process::exit(1);
-    }
-}
-
 fn ago(secs: u64) -> String {
     match secs {
         0..120 => format!("{secs}s ago"),
@@ -451,7 +538,7 @@ fn ago(secs: u64) -> String {
 }
 
 /// What the files say, without starting anything.
-fn check_files(report: &mut Report, data_dir: &Path) -> anyhow::Result<()> {
+fn check_files(report: &mut Report, data_dir: &Path) {
     let dir = state::local_dir(data_dir);
     let install = Install::load(data_dir);
     let version = crate::version::current();
@@ -466,11 +553,11 @@ fn check_files(report: &mut Report, data_dir: &Path) -> anyhow::Result<()> {
                 }
             }
             Ok(_) => report.fail(&format!(
-                "Program: {} is damaged. Run setup again.",
+                "Program: {} is damaged. To put it back: {NPX} doctor --fix",
                 program.display()
             )),
             Err(e) => report.fail(&format!(
-                "Program: {} cannot be read ({e}). Run setup again.",
+                "Program: {} cannot be read ({e}). To put it back: {NPX} doctor --fix",
                 program.display()
             )),
         },
@@ -482,27 +569,10 @@ fn check_files(report: &mut Report, data_dir: &Path) -> anyhow::Result<()> {
         match crate::model::verify() {
             Ok(()) => report.ok("Model: installed, hashes match"),
             Err(e) => report.fail(&format!(
-                "Model: {e}. Run `mentedb-mcp prepare --local` with a connection."
+                "Model: {e}. With a connection, run: {NPX} prepare --local"
             )),
         }
     }
-
-    let home = home()?;
-    for key in &install.clients {
-        let Some(id) = <ClientId as clap::ValueEnum>::from_str(key, true).ok() else {
-            continue;
-        };
-        let name = clients::name(id);
-        if clients::installed(id, &home) == Some(true) {
-            report.ok(&format!("{name}: set up for local memory"));
-        } else if clients::has_known_place(id, &home) {
-            report.fail(&format!(
-                "{name}: its settings no longer have the local entry. Run setup for it again."
-            ));
-        }
-        report_hooks(report, id, &home, &format!("setup {key} --local"));
-    }
-    warn_about_cloud(report, &home);
 
     let queued = spool::depth(&dir);
     if queued >= crate::hook::SPOOL_WARN_THRESHOLD {
@@ -529,72 +599,6 @@ fn check_files(report: &mut Report, data_dir: &Path) -> anyhow::Result<()> {
         Some(secs) => report.ok(&format!("Last hook activity: {}", ago(secs))),
         None => report.info("No hook activity yet. Hooks run in sessions started after setup."),
     }
-    Ok(())
-}
-
-/// How many of a client's hooks are registered, in each of its files.
-fn report_hooks(report: &mut Report, id: ClientId, home: &Path, fix: &str) {
-    for (path, missing, all) in clients::missing_hooks(id, home) {
-        if missing.is_empty() {
-            report.ok(&format!(
-                "Hooks: all {all} registered in {}",
-                path.display()
-            ));
-        } else {
-            report.fail(&format!(
-                "Hooks: {} missing in {}. Run `mentedb-mcp {fix}`.",
-                missing.join(", "),
-                path.display()
-            ));
-        }
-        for command in clients::our_commands(&path) {
-            if let Some(program) = program_gone(&command) {
-                report.fail(&format!(
-                    "Hooks: {program} does not exist. Run setup again."
-                ));
-                break;
-            }
-        }
-    }
-}
-
-/// The absolute path a hook runs, if nothing is there.
-fn program_gone(command: &str) -> Option<String> {
-    let program = match command.chars().next()? {
-        q @ ('"' | '\'') => command[1..].split(q).next()?,
-        _ => command.split_whitespace().next()?,
-    };
-    let path = Path::new(program);
-    (path.is_absolute() && !path.exists()).then(|| program.to_string())
-}
-
-/// Hooks for an account next to local ones: each turn would also leave this
-/// machine, which is not what a local install is for.
-fn warn_about_cloud(report: &mut Report, home: &Path) {
-    if crate::load_cloud_credentials().is_none() {
-        return;
-    }
-    report.info("Account credentials exist. Local memory does not use them, and this check did not contact the cloud.");
-    for dir in crate::claude_config_dirs(home) {
-        let settings = dir.join("settings.json");
-        let by_setup = clients::our_commands(&settings)
-            .iter()
-            .any(|c| !c.contains("--local"));
-        if by_setup {
-            report.fail(&format!(
-                "Cloud hooks are also active in {}: turns go to your account too. Run \
-                 `mentedb-mcp setup claude-code --local` to replace them.",
-                settings.display()
-            ));
-        }
-        if clients::claude_plugin_on(&settings, "mentedb") {
-            report.fail(&format!(
-                "The cloud plugin is also active in {}: turns go to your account too. Switch one \
-                 of the two off in /plugin.",
-                settings.display()
-            ));
-        }
-    }
 }
 
 pub async fn status(data_dir: &Path) -> anyhow::Result<()> {
@@ -611,20 +615,20 @@ pub async fn status(data_dir: &Path) -> anyhow::Result<()> {
             None => report.info("Background process: not running, starts when needed"),
         },
     }
-    check_files(&mut report, data_dir)?;
+    install::check_installs(&mut report, &home()?);
+    check_files(&mut report, data_dir);
     report.end()
 }
 
-pub async fn doctor(data_dir: &Path) -> anyhow::Result<()> {
-    println!("\nMenteDB doctor v{} (local)\n", crate::version::current());
+/// Local memory itself, for `doctor`.
+pub async fn check(report: &mut Report, data_dir: &Path) -> anyhow::Result<()> {
     println!("  Data: {}", data_dir.display());
-    let mut report = Report::default();
-    check_files(&mut report, data_dir)?;
+    check_files(report, data_dir);
 
     if !crate::tools::hash_embeddings_forced() && !crate::model::installed() {
         // Starting it would only download the model behind the user's back.
         report.fail("Background process: cannot run without the model");
-        return report.end();
+        return Ok(());
     }
     match LocalDaemonClient::connect_or_spawn(data_dir, Wait::command()).await {
         Ok(_) => match daemon_client::running(data_dir).await {
@@ -647,5 +651,5 @@ pub async fn doctor(data_dir: &Path) -> anyhow::Result<()> {
         Ok(()) => report.ok("Round trip: stored and recalled a test memory"),
         Err(e) => report.fail(&format!("Round trip: {e:#}")),
     }
-    report.end()
+    Ok(())
 }

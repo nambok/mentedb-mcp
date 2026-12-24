@@ -212,8 +212,6 @@ Hitting a monthly limit never breaks recall: reads keep working, new turns are s
 | `stored` | Number of memories stored from this turn. In local mode this is the turn itself |
 | `contradictions` | Local mode: places where the reply disagrees with the returned memories. Cloud mode: stored facts that the turn contradicts, with details in `contradiction_details` |
 | `pain_warnings` | Array of `{ signal_id, intensity, description }` for recorded pain signals whose keywords appear in the message (omitted when empty) |
-| `proactive_recalls` | Memories surfaced by detected action keywords (omitted when empty) |
-| `detected_actions` | Action keywords recognized in the turn (omitted when empty) |
 
 ### Automatic Enrichment
 
@@ -284,7 +282,7 @@ Even if `process_turn` fails or errors on a turn, always call it again on the ne
 
 ### Local mode: full tools (`--full-tools`)
 
-In local mode (`--local`), you can expose all 36 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `gdpr_forget`, `compress_memory` and `forget_all`.
+In local mode (`--local`), you can expose all 35 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `gdpr_forget`, `compress_memory` and `forget_all`.
 
 ## Configuration
 
@@ -300,7 +298,7 @@ Options:
   --llm-provider <PROVIDER>   LLM provider for local extraction: openai, anthropic, ollama, mock [default: mock]
   --llm-api-key <KEY>         API key for the LLM provider (overrides env var)
   --llm-model <MODEL>         Model name override for the LLM provider
-  --full-tools                Expose all 36 tools (local mode only, default: 8 essential tools)
+  --full-tools                Expose all 35 tools (local mode only, default: 8 essential tools)
   -h, --help                  Print help
 ```
 
@@ -322,4 +320,4 @@ The server writes logs to both stderr and a rolling file at `~/.mentedb/mentedb-
 
 **Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. There is no local database. Credentials, logs, and turns that could not be sent yet are kept under `~/.mentedb/`.
 
-**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 36 tools including knowledge graph, consolidation, and cognitive systems.
+**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 35 tools including knowledge graph, consolidation, and cognitive systems.

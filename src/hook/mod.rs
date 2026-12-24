@@ -262,7 +262,7 @@ pub async fn run(event: HookEvent, data_dir: PathBuf, options: Options) -> anyho
 pub(crate) const WAITING: &str = "waiting_for_login";
 
 /// Whether there are memories on this computer already.
-fn has_memories(data_dir: &Path) -> bool {
+pub(crate) fn has_memories(data_dir: &Path) -> bool {
     ["records.db", "pages.db", "data.bin"]
         .iter()
         .any(|f| data_dir.join(f).exists())
@@ -696,6 +696,13 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             // manual setup re-run. Best effort and add-only; the escape
             // hatch exists for tests and for pinning.
             let hooks_updated = if std::env::var("MENTEDB_HOOK_NO_SELF_UPDATE").is_err() {
+                if !options.local {
+                    // For the plugin, which starts it from there next time.
+                    if crate::clients::Launch::current().program == "npx" {
+                        crate::program::keep().ok();
+                    }
+                    crate::program::look_for_newer();
+                }
                 crate::clients::ensure_hooks_current(data_dir)
             } else {
                 Vec::new()
@@ -778,6 +785,11 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             }
             if let Some(notice) = auth_notice(data_dir) {
                 text = prepend(notice, text);
+                if !local && !borrowed && options.client == HookClient::ClaudeCode {
+                    person = person.or_else(crate::claude_code::expired_line);
+                }
+            } else if !local && ctx.is_some() {
+                crate::claude_code::sign_in_works();
             }
             if !hooks_updated.is_empty() {
                 text = prepend(

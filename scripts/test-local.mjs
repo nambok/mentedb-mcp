@@ -819,11 +819,13 @@ async function steps() {
     await ok(["uninstall", "claude-code"]);
     assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), original);
     assert.ok(!fs.existsSync(path.join(data, "daemon.json")));
+    if (!windows) assert.ok(!fs.existsSync(program), "the program is still there");
+    program = source;
     await ok(["setup", "claude-code", "--local"]);
     const r = await hook("user-prompt", { session_id: "u1", prompt: "Which port does the staging server listen on?" });
     assert.match(r.out, /7443/, "memories survive an uninstall");
     await ok(["uninstall", "claude-code", "--delete-data"]);
-    assert.deepEqual(fs.readdirSync(data).sort(), ["bin", "cloud.json", "models"]);
+    assert.deepEqual(fs.readdirSync(data).sort(), ["cloud.json"]);
   });
 }
 

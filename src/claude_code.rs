@@ -105,6 +105,13 @@ impl Folder {
         self.plugins.contains(&memory)
     }
 
+    /// Its name with the marketplace, as `/plugin` takes it.
+    pub fn plugin_id(&self, memory: Memory) -> String {
+        let of = |(id, on): &&(String, bool)| *on && clients::plugin_memory(id) == Some(memory);
+        let found = self.found.plugins.iter().find(of);
+        found.map_or_else(|| memory.plugin().to_string(), |(id, _)| id.clone())
+    }
+
     pub fn has_hooks(&self, memory: Memory) -> bool {
         self.found.commands.iter().any(|(m, _)| *m == memory)
     }
@@ -319,6 +326,14 @@ pub fn choose(dir: &Path, memory: Memory) {
     });
 }
 
+/// Nothing of ours is on any more.
+pub fn forget() {
+    if let Some(file) = notes_file() {
+        std::fs::remove_file(file.with_extension("lock")).ok();
+        std::fs::remove_file(file).ok();
+    }
+}
+
 pub fn chosen(folder: &Folder) -> Option<Memory> {
     choice(&folder.dir)
 }
@@ -466,6 +481,24 @@ pub fn signed_in() {
         no_longer(&dir, "sign in");
         no_longer(&dir, "kept here");
     }
+}
+
+/// The account answered.
+pub fn sign_in_works() {
+    if let Some(dir) = this_folder() {
+        no_longer(&dir, "expired");
+    }
+}
+
+/// What to say, once, when it no longer does.
+pub fn expired_line() -> Option<String> {
+    first_to_say(&this_folder()?, "expired", None).then(|| {
+        format!(
+            "MenteDB: your sign in is no longer valid, so nothing is recalled. To sign in again: \
+             {NPX} login\n\
+             What you say meanwhile is kept on this computer and sent after that."
+        )
+    })
 }
 
 /// What to say, at most once a day, while an account install has no account.

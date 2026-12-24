@@ -13,6 +13,7 @@ mod install;
 mod local;
 #[cfg(feature = "local")]
 mod model;
+mod program;
 #[cfg(feature = "local")]
 mod relay;
 mod remind;
@@ -57,8 +58,9 @@ fn claude_config_dirs(home: &Path) -> Vec<std::path::PathBuf> {
         dirs.push(std::path::PathBuf::from(v));
     }
 
+    // Whoever named another folder may not use this one: it is not created.
     let default = home.join(".claude");
-    if !dirs.contains(&default) {
+    if !dirs.contains(&default) && (dirs.is_empty() || default.is_dir()) {
         dirs.push(default);
     }
 
@@ -206,6 +208,9 @@ enum Commands {
         #[arg(long, value_enum, default_value = "claude-code")]
         client: hook::HookClient,
     },
+    /// Keep this version of the program for the hooks (runs in the background)
+    #[command(hide = true)]
+    KeepProgram,
     /// Run the local hook daemon (owns the embedded database)
     #[cfg(feature = "local")]
     Daemon,
@@ -259,7 +264,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Uninstall {
             client,
             delete_data,
-        }) => return run_uninstall(client, &data_dir, delete_data).await,
+        }) => return install::uninstall(client, &data_dir, delete_data).await,
         #[cfg(feature = "local")]
         Some(Commands::Prepare) => return local::prepare(&data_dir).await,
         #[cfg(feature = "local")]
@@ -298,6 +303,7 @@ async fn main() -> anyhow::Result<()> {
             };
             return hook::run(event, data_dir, options).await;
         }
+        Some(Commands::KeepProgram) => return program::keep().map(|_| ()),
         #[cfg(feature = "local")]
         Some(Commands::Daemon) => {
             let guard = log_to_file(&data_dir, "mentedb-daemon.log");
@@ -1350,30 +1356,6 @@ fn agreed_to_send() -> anyhow::Result<bool> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(["y", "yes"].contains(&line.trim().to_lowercase().as_str()))
-}
-
-async fn run_uninstall(
-    client: clients::ClientId,
-    data_dir: &Path,
-    delete_data: bool,
-) -> anyhow::Result<()> {
-    #[cfg(feature = "local")]
-    return local::uninstall(client, data_dir, delete_data).await;
-    #[cfg(not(feature = "local"))]
-    {
-        let _ = data_dir;
-        if delete_data {
-            anyhow::bail!(
-                "This build has no local mode, so there are no local memories to delete."
-            );
-        }
-        let home = std::path::PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
-        for change in clients::plan_removal(client, &home)? {
-            change.apply()?;
-            println!("  [removed] MenteDB from {}", change.path.display());
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

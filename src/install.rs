@@ -201,7 +201,11 @@ async fn setup_cloud(id: ClientId, update: bool, only: Option<Vec<Folder>>) -> a
     let home = home()?;
     let name = clients::name(id);
     println!("\nMenteDB for {name}, with your account\n");
-    let launch = Launch::current();
+    let launch = if id == ClientId::ClaudeCode {
+        Launch::kept()
+    } else {
+        Launch::current()
+    };
     let switch = only.is_some();
     let mut added = false;
     let mut on = true;
@@ -425,17 +429,165 @@ pub async fn use_memory(
             anyhow::bail!("This build has no local mode.");
         }
     }
-    if was.is_some() {
+    if memory == Memory::Cloud && crate::hook::has_memories(data_dir) {
         println!(
-            "\nMemories that were already stored stay where they are{}",
-            match memory {
-                Memory::Cloud => format!(
-                    ". To send the ones on this computer to your account: {NPX} sync --to-cloud"
-                ),
-                Memory::Local => ".".to_string(),
-            }
+            "\nThe memories on this computer stay here and are not in your account. To send a copy \
+             of them: {NPX} sync --to-cloud"
+        );
+    } else if was.is_some() {
+        println!("\nMemories that were already stored stay where they are.");
+    }
+    Ok(())
+}
+
+// ---- uninstall ------------------------------------------------------------------
+
+/// Files that hooks and commands keep for their own work. No memories, no
+/// sign in, and no message that still waits.
+const TRACES: &[&str] = &[
+    "auth_error",
+    "daemon.lock",
+    "hook_dedup",
+    "hook_dedup.lock",
+    "hook_sessions",
+    "hook_sessions.lock",
+    "hooks_version",
+    "install.json",
+    "install.lock",
+    "mentedb-mcp.log",
+    "prepare.lock",
+    "recall_error.json",
+    "settings.lock",
+    "spool.lock",
+    "spool_batch",
+    "start_error.json",
+    "waiting_for_login",
+];
+
+fn remove_traces(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let log = [
+            "mentedb-hook.log.",
+            "mentedb-daemon.log.",
+            "mentedb-mcp.log.",
+        ]
+        .iter()
+        .any(|start| name.starts_with(start));
+        if log || TRACES.contains(&&*name) {
+            let path = entry.path();
+            std::fs::remove_dir_all(&path)
+                .or_else(|_| std::fs::remove_file(&path))
+                .ok();
+        }
+    }
+}
+
+/// Take MenteDB out of a tool, and off this computer once no tool is left that
+/// uses it. Memories stay unless they are to go as well.
+pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyhow::Result<()> {
+    let home = home()?;
+    let name = clients::name(id);
+    let others: Vec<&str> = clients::all()
+        .filter(|other| *other != id && in_use(*other, &home) == Some(Memory::Local))
+        .map(clients::name)
+        .collect();
+    if delete_data && !others.is_empty() {
+        anyhow::bail!(
+            "These tools still use the memories: {}. Uninstall them first. Nothing was changed.",
+            others.join(", ")
         );
     }
+    println!("\nTaking MenteDB out of {name}\n");
+    let kept = {
+        let _alone = clients::alone()?;
+        let changes = clients::plan_removal(id, &home)?;
+        for change in &changes {
+            change.apply()?;
+            println!("  [ok] Removed from {}", tilde(&change.path));
+        }
+        if changes.is_empty() {
+            println!("  [ok] There are no entries of ours in its settings");
+        }
+        clients::drop_backups(id, &home)
+    };
+    for backup in kept {
+        println!(
+            "  [  ] {} stays: it has something your settings do not have now",
+            tilde(&backup)
+        );
+    }
+
+    let folders = if id == ClientId::ClaudeCode {
+        claude_code::folders(&home)
+    } else {
+        Vec::new()
+    };
+    let nothing_left = clients::all().all(|c| in_use(c, &home).is_none());
+    #[cfg(feature = "local")]
+    crate::local::forget_client(id, &home, data_dir).await?;
+    if nothing_left {
+        crate::program::remove();
+        claude_code::forget();
+    }
+    #[cfg(feature = "local")]
+    {
+        if nothing_left {
+            crate::local::remove_program();
+        }
+        if delete_data {
+            crate::local::delete_database(data_dir).await?;
+        }
+    }
+    if nothing_left {
+        remove_traces(data_dir);
+        remove_traces(&data_dir.join("local"));
+        std::fs::remove_dir(data_dir.join("local")).ok();
+        let queued = crate::hook::spool::depth(data_dir);
+        if queued > 0 {
+            println!(
+                "  [  ] {queued} messages were still waiting for your account. They stay in {}",
+                tilde(&crate::hook::spool::spool_path(data_dir))
+            );
+        }
+    }
+    #[cfg(not(feature = "local"))]
+    if delete_data {
+        anyhow::bail!("This build has no local mode, so there are no local memories to delete.");
+    }
+
+    for f in &folders {
+        for memory in [Memory::Local, Memory::Cloud] {
+            if f.has_plugin(memory) {
+                let id = f.plugin_id(memory);
+                println!(
+                    "\nThe plugin {} is still on in {} and goes on working. To remove it, type this \
+                     in Claude Code: /plugin uninstall {id}",
+                    memory.plugin(),
+                    tilde(&f.dir)
+                );
+            }
+        }
+        for name in clients::tools_added(&clients::claude_state_file(&f.dir, &home)) {
+            println!(
+                "\nMenteDB's tools were added to Claude Code by hand. To remove them: claude mcp \
+                 remove {name}"
+            );
+        }
+    }
+    println!();
+    if !delete_data && crate::hook::has_memories(data_dir) {
+        println!(
+            "Your memories are still in {}. To delete them too, run the same command with \
+             --delete-data.",
+            tilde(data_dir)
+        );
+    }
+    if nothing_left && crate::load_cloud_credentials().is_some() {
+        println!("You are still signed in. To end that: {NPX} logout");
+    }
+    println!("Restart {name}.");
     Ok(())
 }
 
@@ -671,7 +823,7 @@ pub async fn fix(data_dir: &Path) -> anyhow::Result<()> {
             }
             repaired = true;
             let launch = match memory {
-                Memory::Cloud => Launch::current(),
+                Memory::Cloud => Launch::kept(),
                 Memory::Local => local_launch(data_dir, &folder.found)?,
             };
             let _alone = clients::alone()?;

@@ -425,52 +425,29 @@ const DATABASE_FILES: &[&str] = &[
     "wal.log.tmp",
 ];
 
-pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyhow::Result<()> {
-    let home = home()?;
-    let name = clients::name(id);
-    let key = clients::key(id);
-    let others: Vec<String> = Install::load(data_dir)
-        .clients
-        .into_iter()
-        .filter(|c| c != key)
-        .collect();
-    if delete_data && !others.is_empty() {
-        anyhow::bail!(
-            "These clients still use the memories: {}. Uninstall them first. Nothing was changed.",
-            others.join(", ")
-        );
+/// Take away the program and the model that setup or the plugin fetched, once
+/// nothing uses them. Memories are not touched.
+pub fn remove_program() {
+    let Some(home) = crate::mentedb_dir() else {
+        return;
+    };
+    let bin = home.join("bin");
+    for entry in std::fs::read_dir(&bin).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("mcp-") {
+            // Windows keeps a program that runs or has only just stopped.
+            for _ in 0..if cfg!(windows) { 40 } else { 1 } {
+                if std::fs::remove_dir_all(entry.path()).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
-
-    let alone = clients::alone()?;
-    let changes = clients::plan_removal(id, &home)?;
-    if changes.is_empty() {
-        println!("{name} has no MenteDB entries.");
-    }
-    for change in &changes {
-        change.apply()?;
-        println!("  [removed] MenteDB from {}", change.path.display());
-    }
-    drop(alone);
-    if state::local_dir(data_dir).exists() {
-        Install::update(data_dir, |i| i.clients.retain(|c| c != key))?;
-    }
-    if others.is_empty()
-        && let Some((info, _)) = daemon_client::running(data_dir).await
-    {
-        daemon_client::stop(data_dir, &info).await?;
-        println!("  [stopped] background process");
-    }
-    if delete_data {
-        delete_database(data_dir).await?;
-    } else {
-        println!("\nYour memories are still in {}.", data_dir.display());
-        println!("To delete them too, run the same command with --delete-data.");
-    }
-    println!("Restart {name}.");
-    Ok(())
+    std::fs::remove_dir(&bin).ok();
+    crate::model::remove();
 }
 
-async fn delete_database(data_dir: &Path) -> anyhow::Result<()> {
+pub async fn delete_database(data_dir: &Path) -> anyhow::Result<()> {
     // Twice: the daemon's last breath can put a file back.
     delete_files(data_dir).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;

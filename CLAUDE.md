@@ -16,13 +16,16 @@ cargo fmt --all                 # Format
 cargo clippy -- -D warnings     # Lint (treat warnings as errors)
 cargo run -- --help             # Show CLI help
 cargo build --profile e2e && node scripts/test-local.mjs target/e2e/mentedb-mcp   # Local mode end to end
+node scripts/test-install.mjs target/e2e/mentedb-mcp   # Every way to install it, and every pair
 ```
 
 ## Architecture
 
 - `src/main.rs`: Entry point, CLI args (clap), tracing setup, launches server
 - `src/clients.rs`: The table of clients: where each keeps its settings and how setup edits them
-- `src/local.rs`: Local mode commands (setup, prepare, stop, uninstall, status, doctor)
+- `src/claude_code.rs`: What of MenteDB is on in Claude Code (plugins, hooks from setup), and which one works when several are
+- `src/install.rs`: Commands about installs: setup, use, doctor
+- `src/local.rs`: Local mode: setup, prepare, stop, uninstall, status and the checks for doctor
 - `src/model.rs`: Downloads and checks the embedding model
 - `src/state.rs`: Files local mode keeps next to the database, locks, atomic writes
 - `src/relay.rs`: Stdio side of a local tool session, passes messages to the daemon

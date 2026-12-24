@@ -121,6 +121,7 @@ fn run_hook(data_dir: &Path, event: &str, payload: &serde_json::Value) -> String
         // The auto-spawned daemon inherits this from the hook process.
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
         .env("HOME", data_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -146,6 +147,7 @@ fn spawn_daemon(data_dir: &Path) -> DaemonGuard {
         .args(["--data-dir", data_dir.to_str().unwrap(), "daemon"])
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
         .env("HOME", data_dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -404,6 +406,7 @@ fn commands_go_with_the_turn() {
         let mut child = Command::new(BIN)
             .args(["--data-dir", dir.path().to_str().unwrap(), "hook", event])
             .env("HOME", dir.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("MENTEDB_API_KEY", "test-key")
             .env("MENTEDB_API_URL", "http://127.0.0.1:9")
             .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
@@ -478,6 +481,7 @@ fn hook_tolerates_garbage_input() {
         ])
         .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
         .env("HOME", dir.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -815,8 +819,8 @@ fn session_start_self_updates_hook_registrations() {
                 "session-start",
             ])
             .env("HOME", home.path())
-            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env("MENTEDB_FORCE_HASH_EMBEDDINGS", "1")
             .env_remove("MENTEDB_HOOK_NO_SELF_UPDATE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -905,6 +909,7 @@ fn user_prompt_fails_open_fast_when_cloud_hangs() {
             "user-prompt",
         ])
         .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("MENTEDB_API_KEY", "test-key")
         .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
         .env("MENTEDB_HOOK_RECALL_BUDGET_MS", "1500")
@@ -1023,6 +1028,7 @@ fn queued_notes_flush_as_batches() {
             "post-tool-use",
         ])
         .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("MENTEDB_API_KEY", "test-key")
         .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
         .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
@@ -1100,6 +1106,7 @@ fn a_slow_server_gets_smaller_batches_and_the_backlog_drains() {
                 "post-tool-use",
             ])
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("MENTEDB_API_KEY", "test-key")
             .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
             .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")
@@ -1207,6 +1214,7 @@ fn shell_command_hooks_send_no_secrets() {
                 event,
             ])
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("MENTEDB_API_KEY", "test-key")
             .env("MENTEDB_API_URL", format!("http://127.0.0.1:{port}"))
             .env("MENTEDB_HOOK_NO_SELF_UPDATE", "1")

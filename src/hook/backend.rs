@@ -1,9 +1,7 @@
 //! Hook backends: cloud (single HTTP call per hook, no local engine) and
 //! local (thin client of the hook daemon, which owns the embedded database).
 //!
-//! Selection mirrors the MCP server: cloud when credentials exist and
-//! `--local` was not passed, otherwise the local daemon, auto-spawned on
-//! first use.
+//! The caller says which one. The local daemon is started on first use.
 
 use std::path::Path;
 
@@ -20,12 +18,6 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// Whether hooks use the local database: when told to, and otherwise when
-    /// there is no cloud account.
-    pub fn is_local(force_local: bool) -> bool {
-        force_local || crate::load_cloud_credentials().is_none()
-    }
-
     /// `loading` is how long to wait for a local daemon that is starting. One
     /// that is downloading its model is never waited for.
     pub async fn resolve(
@@ -33,7 +25,10 @@ impl Backend {
         local: bool,
         loading: std::time::Duration,
     ) -> anyhow::Result<Self> {
-        if !local && let Some((api_url, token)) = crate::load_cloud_credentials() {
+        if !local {
+            let Some((api_url, token)) = crate::load_cloud_credentials() else {
+                anyhow::bail!("not signed in");
+            };
             return Ok(Backend::Cloud(CloudClient::new(api_url, token)));
         }
 
@@ -46,9 +41,7 @@ impl Backend {
         #[cfg(not(feature = "local"))]
         {
             let _ = (data_dir, loading);
-            anyhow::bail!(
-                "no cloud credentials and this build has no local mode; run `mentedb-mcp login`"
-            )
+            anyhow::bail!("this build has no local mode")
         }
     }
 

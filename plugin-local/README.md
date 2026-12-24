@@ -88,10 +88,25 @@ hash in this plugin, and the language model from `huggingface.co`.
 Claude itself is not local. Recalled memories become part of your prompt, so
 they are sent to your model provider like anything else you type.
 
-## Use one plugin, not both
+## If the cloud plugin is on too
 
 This repository also has `mentedb`, which stores memories in MenteDB Cloud.
-Install one of the two.
+With both on, only your computer is used and nothing is sent, until you choose:
+
+```
+npx mentedb-mcp@latest use local
+npx mentedb-mcp@latest use cloud
+```
+
+## Update it
+
+Claude Code keeps the version you installed. To get the newest, run this in a
+terminal and start a new session:
+
+```
+claude plugin marketplace update mentedb
+claude plugin update mentedb-local@mentedb
+```
 
 ## Remove it
 

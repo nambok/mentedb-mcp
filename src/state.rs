@@ -29,6 +29,15 @@ pub fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// Replace a file in one step, so a reader or a crash never sees half of it.
 /// Follows a symlink to the real file and keeps its permissions.
 pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_checked(path, contents, || Ok(()))
+}
+
+/// The same, and `check` has the last word before the old file is replaced.
+pub fn write_checked(
+    path: &Path,
+    contents: &str,
+    check: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
 
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -48,6 +57,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
         f.write_all(contents.as_bytes())?;
         f.sync_all()?;
         drop(f);
+        check()?;
         std::fs::rename(&tmp, &target)
     })();
     if result.is_err() {
@@ -56,7 +66,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     result
 }
 
-fn now_secs() -> u64 {
+pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

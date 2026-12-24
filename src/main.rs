@@ -1,3 +1,4 @@
+mod claude_code;
 mod clients;
 mod cloud_client;
 mod cloud_server;
@@ -7,6 +8,7 @@ mod daemon;
 #[cfg(feature = "local")]
 mod daemon_client;
 mod hook;
+mod install;
 #[cfg(feature = "local")]
 mod local;
 #[cfg(feature = "local")]
@@ -21,7 +23,7 @@ mod state;
 mod tools;
 mod version;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use tracing_appender::non_blocking;
@@ -136,12 +138,21 @@ struct Cli {
 enum Commands {
     /// Set up MenteDB in a client. With --local, memories stay on this machine
     Setup {
-        /// Target client
-        #[arg(value_enum, default_value = "claude-code")]
-        client: clients::ClientId,
+        /// Target client. Without one, looks which are on this computer
+        #[arg(value_enum)]
+        client: Option<clients::ClientId>,
     },
-    /// Update MCP config and agent instructions (overwrites existing entries)
+    /// Bring the entries setup wrote up to date
     Update {
+        /// Target client. Without one, all that are set up
+        #[arg(value_enum)]
+        client: Option<clients::ClientId>,
+    },
+    /// Use this memory and only this one, when local and cloud are both on
+    Use {
+        /// Where memories are kept
+        #[arg(value_enum)]
+        memory: clients::Memory,
         /// Target client
         #[arg(value_enum, default_value = "claude-code")]
         client: clients::ClientId,
@@ -172,8 +183,13 @@ enum Commands {
     },
     /// Print a compact health block from local state (exit 1 when unhealthy)
     Status,
-    /// Diagnose the full memory pipeline (credentials, hooks, capture, spool)
-    Doctor,
+    /// Check how MenteDB is installed and whether it works (exit 1 when
+    /// something needs you)
+    Doctor {
+        /// Repair what needs no decision of yours
+        #[arg(long)]
+        fix: bool,
+    },
     /// Push memories from the local database up to MenteDB Cloud
     #[cfg(feature = "local")]
     Sync {
@@ -232,10 +248,13 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Some(Commands::Setup { client }) => {
-            return run_setup(client, false, cli.local, &data_dir, cli.claude_facts);
+            return install::setup(client, false, cli.local, &data_dir, cli.claude_facts).await;
         }
         Some(Commands::Update { client }) => {
-            return run_setup(client, true, cli.local, &data_dir, cli.claude_facts);
+            return install::setup(client, true, cli.local, &data_dir, cli.claude_facts).await;
+        }
+        Some(Commands::Use { memory, client }) => {
+            return install::use_memory(memory, client, &data_dir, cli.claude_facts).await;
         }
         Some(Commands::Uninstall {
             client,
@@ -255,21 +274,15 @@ async fn main() -> anyhow::Result<()> {
             }
             return run_status(&data_dir).await;
         }
-        Some(Commands::Doctor) => {
-            #[cfg(feature = "local")]
-            if local::is_local(cli.local, &data_dir) {
-                return local::doctor(&data_dir).await;
-            }
-            return run_doctor(&data_dir).await;
+        Some(Commands::Doctor { fix }) => {
+            return install::doctor(&data_dir, cli.local, fix).await;
         }
         #[cfg(feature = "local")]
         Some(Commands::Sync { to_cloud }) => {
             let is_local = cli.local || !state::Install::load(&data_dir).clients.is_empty();
-            if is_local && !to_cloud {
-                anyhow::bail!(
-                    "Memory is set up to stay on this machine. To send every memory to your \
-                     account anyway, run `mentedb-mcp sync --to-cloud`."
-                );
+            if is_local && !to_cloud && !agreed_to_send()? {
+                println!("Nothing was sent.");
+                return Ok(());
             }
             return run_sync(&data_dir).await;
         }
@@ -1085,90 +1098,52 @@ fn write_secret_file(path: &std::path::Path, contents: &str) -> anyhow::Result<(
 
 /// End-to-end pipeline diagnosis for an account: answers "is memory actually
 /// working?" in one command. Exits 1 when it is not.
-async fn run_doctor(data_dir: &std::path::Path) -> anyhow::Result<()> {
-    println!("\nMenteDB doctor v{}\n", env!("CARGO_PKG_VERSION"));
-    let mut problems = 0usize;
-
-    // 1. Backend credentials.
-    let creds = load_cloud_credentials();
-    match &creds {
+async fn check_account(report: &mut install::Report, data_dir: &Path) {
+    let npx = claude_code::NPX;
+    match load_cloud_credentials() {
         Some((api_url, token)) => {
-            println!(
-                "  [ok]   Cloud credentials: {} ({})",
-                config::mask_secret(token),
-                api_url
-            );
-            let client = reqwest::Client::new();
-            match client
+            let me = reqwest::Client::new()
                 .get(format!("{api_url}/api/me"))
                 .header("Authorization", format!("Bearer {token}"))
                 .timeout(std::time::Duration::from_secs(10))
                 .send()
-                .await
-            {
+                .await;
+            match me {
                 Ok(resp) if resp.status().is_success() => {
                     let me: serde_json::Value = resp.json().await.unwrap_or_default();
                     let email = me.get("email").and_then(|v| v.as_str()).unwrap_or("?");
                     let plan = me.get("plan").and_then(|v| v.as_str()).unwrap_or("?");
-                    println!("  [ok]   Cloud reachable, account {email} (plan: {plan})");
+                    report.ok(&format!("Signed in as {email} (plan: {plan})"));
                 }
-                Ok(resp) if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 => {
-                    problems += 1;
-                    println!("  [FAIL] Token revoked or expired. Run `mentedb-mcp login`.");
+                Ok(resp) if matches!(resp.status().as_u16(), 401 | 403) => {
+                    report.fail(&format!(
+                        "Your sign in is no longer valid. To sign in again: {npx} login"
+                    ));
                 }
-                Ok(resp) => {
-                    problems += 1;
-                    println!("  [warn] Cloud returned HTTP {}", resp.status());
-                }
-                Err(e) => {
-                    problems += 1;
-                    println!("  [FAIL] Cloud unreachable: {e}");
-                }
+                Ok(resp) => report.fail(&format!(
+                    "MenteDB Cloud answered with an error (HTTP {}). Try again in a while",
+                    resp.status().as_u16()
+                )),
+                Err(_) => report.fail(&format!(
+                    "MenteDB Cloud cannot be reached ({api_url}). Check your connection. What you \
+                     say is kept and sent later"
+                )),
             }
         }
-        // A build with local mode checks that instead.
-        None => {
-            problems += 1;
-            println!("  [FAIL] Not logged in. Run `mentedb-mcp login`.");
-        }
+        None => report.fail(&format!(
+            "Nobody is signed in, so your account is not used. To sign in: {npx} login"
+        )),
     }
-
-    // 2. Claude Code hooks registered, in every config directory.
-    let home = PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
-    for (path, missing, all) in clients::missing_hooks(clients::ClientId::ClaudeCode, &home) {
-        if clients::claude_plugin_on(&path, "mentedb") {
-            println!("  [ok]   Hooks: from the plugin in {}", path.display());
-        } else if missing.is_empty() {
-            println!("  [ok]   Hooks in {}: all {all} registered", path.display());
-        } else {
-            problems += 1;
-            println!(
-                "  [FAIL] Hooks in {} missing: {}. Run `npx mentedb-mcp@latest setup claude-code`.",
-                path.display(),
-                missing.join(", ")
-            );
-        }
-    }
-
-    // 3. Recent capture activity.
     match last_hook_activity(data_dir) {
-        Some(secs) => println!("  [ok]   Last hook activity: {}m ago", secs / 60),
-        None => println!(
-            "  [info] No hook activity yet. Hooks fire in sessions started after setup; start a new Claude Code session."
-        ),
+        Some(secs) => report.ok(&format!("Last hook activity: {}m ago", secs / 60)),
+        None => report.info("No hook activity yet. Hooks run in sessions started after setup."),
+    }
+    match hook::spool::depth(data_dir) {
+        0 => report.ok("Queue: 0 waiting"),
+        n => report.info(&format!("Queue: {n} waiting, sent with the next message")),
     }
 
-    // 4. Offline spool depth.
-    let depth = hook::spool::depth(data_dir);
-    if depth == 0 {
-        println!("  [ok]   Offline spool: empty");
-    } else {
-        println!("  [warn] Offline spool: {depth} undelivered entries (retried on next turn)");
-    }
-
-    // 5. Recent hook errors from the log.
-    let today = chrono_free_today();
-    let log_path = data_dir.join(format!("mentedb-hook.log.{today}"));
+    let log_path = data_dir.join(format!("mentedb-hook.log.{}", chrono_free_today()));
     let warns: Vec<String> = std::fs::read_to_string(&log_path)
         .map(|raw| {
             raw.lines()
@@ -1179,23 +1154,16 @@ async fn run_doctor(data_dir: &std::path::Path) -> anyhow::Result<()> {
                 .collect()
         })
         .unwrap_or_default();
-    if warns.is_empty() {
-        println!("  [ok]   Hook log: no recent errors");
-    } else {
-        println!("  [warn] Recent hook errors ({}):", log_path.display());
+    if !warns.is_empty() {
+        report.info(&format!(
+            "Recent hook errors ({}):",
+            clients::tilde(&log_path)
+        ));
         for w in warns.iter().rev() {
             let trimmed: String = w.chars().take(160).collect();
             println!("           {trimmed}");
         }
     }
-
-    println!();
-    if problems > 0 {
-        println!("  {problems} problem(s) found. Fix the items above.");
-        std::process::exit(1);
-    }
-    println!("  Everything looks healthy.");
-    Ok(())
 }
 
 /// Seconds since a hook last ran.
@@ -1362,63 +1330,26 @@ async fn run_sync(data_dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_setup(
-    client: clients::ClientId,
-    force: bool,
-    local: bool,
-    data_dir: &Path,
-    claude_facts: bool,
-) -> anyhow::Result<()> {
-    let home = PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
-    let name = clients::name(client);
-    // A client set up for local memory stays local unless it is taken out.
-    let was_local = clients::installed(client, &home) == Some(true);
-    if was_local && !local {
-        println!("{name} uses local memory and stays that way.");
-        println!(
-            "To use an account instead, run `mentedb-mcp uninstall {}` first.",
-            clients::key(client)
+/// Memory is set up to stay here, so sending it out has to be said out loud:
+/// at the question, or without a terminal with the flag.
+#[cfg(feature = "local")]
+fn agreed_to_send() -> anyhow::Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        anyhow::bail!(
+            "Memory is set up to stay on this computer, so nothing was sent. To send every memory \
+             to your account: {} sync --to-cloud",
+            claude_code::NPX
         );
     }
-    if local || was_local {
-        #[cfg(feature = "local")]
-        return local::setup(client, data_dir, claude_facts);
-        #[cfg(not(feature = "local"))]
-        {
-            let _ = (data_dir, claude_facts);
-            anyhow::bail!("This build has no local mode.");
-        }
-    }
-
-    println!("\nSetting up MenteDB for {name}...\n");
-    let launch = clients::Launch::current();
-    let changes = clients::plan_setup(client, &home, &launch, force)?;
-    if changes.is_empty() {
-        println!("  Already set up, nothing to change.");
-    }
-    for change in changes {
-        change.apply()?;
-        println!("  [ok] {}", change.path.display());
-    }
-    println!("\nDone.");
-    if !clients::has_known_place(client, &home)
-        && let Some(entry) = clients::manual_entry(client, &launch)
-    {
-        println!(
-            "Where {name} keeps its settings on this system is not documented. Add this to them:\n\n{entry}\n"
-        );
-    }
-    for step in clients::next_steps(client) {
-        println!("  - {step}");
-    }
-    if load_cloud_credentials().is_none() {
-        println!("\nTo sync memories across devices, run: mentedb-mcp login");
-        println!(
-            "To keep them on this machine, run: mentedb-mcp setup {} --local",
-            clients::key(client)
-        );
-    }
-    Ok(())
+    print!(
+        "Memory is set up to stay on this computer. This sends a copy of every memory to your \
+         account. Continue? [y/N] "
+    );
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(["y", "yes"].contains(&line.trim().to_lowercase().as_str()))
 }
 
 async fn run_uninstall(
@@ -1436,7 +1367,7 @@ async fn run_uninstall(
                 "This build has no local mode, so there are no local memories to delete."
             );
         }
-        let home = PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
+        let home = std::path::PathBuf::from(home_dir().unwrap_or_else(|| "~".to_string()));
         for change in clients::plan_removal(client, &home)? {
             change.apply()?;
             println!("  [removed] MenteDB from {}", change.path.display());

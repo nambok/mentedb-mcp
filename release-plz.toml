@@ -1,3 +1,6 @@
 [workspace]
 git_release_enable = true
 semver_check = false
+# Pointing the local plugin at a release, and updates of dependencies, are no
+# reason for another release. They go out with the next one that has.
+release_commits = "^(feat|fix|perf|refactor|revert)[(!:]"

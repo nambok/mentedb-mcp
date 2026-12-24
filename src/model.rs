@@ -70,6 +70,7 @@ fn complete(snapshot: &Path) -> bool {
 pub fn remove() {
     if let Some(root) = crate::mentedb_dir().map(|d| d.join("models")) {
         std::fs::remove_dir_all(root.join(REPO_DIR)).ok();
+        std::fs::remove_file(root.join(".lock")).ok();
         std::fs::remove_dir(root).ok();
     }
 }

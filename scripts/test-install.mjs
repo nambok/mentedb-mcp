@@ -255,7 +255,9 @@ class Computer {
     return {
       local: kept.length,
       cloud: cloud.turns.filter((t) => t.includes(tag)).length,
-      recalled: asked.filter((r) => r.out.includes(tag)).length,
+      // How often the same sentence reached the assistant. One of two memories
+      // may bring the question and the other one the reply.
+      recalled: Math.max(...[`village is called ${tag}.`, `keeper is ${tag}.`].map((said) => asked.map((r) => r.out).join("\n").split(said).length - 1)),
       first: Computer.said(first),
       second: Computer.said(second),
     };

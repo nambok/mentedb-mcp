@@ -16,7 +16,8 @@ import { spawn, spawnSync } from "node:child_process";
 
 const windows = process.platform === "win32";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = path.resolve(process.argv[2]);
+const named = path.resolve(process.argv[2]);
+const source = windows && !fs.existsSync(named) ? `${named}.exe` : named;
 const survey = process.argv.includes("--survey");
 const only = !survey && process.argv[3];
 const version = spawnSync(source, ["--version"], { encoding: "utf8" }).stdout.trim().split(" ").pop();
@@ -705,7 +706,10 @@ const checks = {
     await c.off();
     const gone = path.join(c.data, "bin", "mcp-old", "package", "bin", "mentedb-mcp");
     const now = path.join(c.data, "bin", fs.readdirSync(path.join(c.data, "bin"))[0], "package", "bin", exe);
-    write(c.settings, text(c.settings).replaceAll(JSON.stringify(now).slice(1, -1), JSON.stringify(gone).slice(1, -1)));
+    // Setup writes forward slashes on every system.
+    const slashes = (p) => (windows ? p.replaceAll("\\", "/") : p);
+    write(c.settings, text(c.settings).replaceAll(slashes(now), slashes(gone)));
+    assert.ok(ours(c).every((x) => x.includes("mcp-old")), "the test changed nothing");
     const d = await c.cli("doctor");
     assert.equal(d.code, 1);
     assert.match(d.all, /does not exist.*doctor --fix/s);

@@ -52,7 +52,9 @@ const server = http.createServer((req, res) => {
     if (call.name === "get_session_context") return tool({ profile: null, always: [] });
     if (call.name === "get_injection_context") {
       const asked = words(args.message || args.query);
-      const found = cloud.turns.filter((t) => [...words(t)].filter((w) => asked.has(w)).length > 1);
+      // The service keeps what each of the two said as a memory of its own.
+      const halves = cloud.turns.flatMap((t) => t.split(/\n(?=Assistant: )/));
+      const found = halves.filter((t) => [...words(t)].filter((w) => asked.has(w)).length > 1);
       return tool({ memories: found.map((content, i) => ({ id: `c${i}`, content, memory_type: "semantic", score: 1 })), pain: [] });
     }
     return tool({});

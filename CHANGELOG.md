@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.54](https://github.com/nambok/mentedb-mcp/compare/v0.5.53...v0.5.54) - 2026-12-24
+
+### Added
+
+- lessons from several conversations about the same kind of work ([#312](https://github.com/nambok/mentedb-mcp/pull/312))
+
+### Fixed
+
+- a short request about something new finds its own memories ([#311](https://github.com/nambok/mentedb-mcp/pull/311))
+
+### Other
+
+- local plugin uses 0.5.53 ([#309](https://github.com/nambok/mentedb-mcp/pull/309))
+
 ## [0.5.53](https://github.com/nambok/mentedb-mcp/compare/v0.5.52...v0.5.53) - 2026-12-23
 
 ### Added

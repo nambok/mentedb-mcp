@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.59](https://github.com/nambok/mentedb-mcp/compare/v0.5.58...v0.5.59) - 2026-12-25
+
+### Fixed
+
+- engine 0.53.3, only pages of this machine may call a local server without tokens ([#334](https://github.com/nambok/mentedb-mcp/pull/334))
+- a stored text cannot pose as an instruction in what the hooks print ([#331](https://github.com/nambok/mentedb-mcp/pull/331))
+
+### Other
+
+- local plugin uses 0.5.58 ([#332](https://github.com/nambok/mentedb-mcp/pull/332))
+
 ## [0.5.58](https://github.com/nambok/mentedb-mcp/compare/v0.5.57...v0.5.58) - 2026-12-25
 
 ### Fixed

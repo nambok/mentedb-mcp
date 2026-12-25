@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.55](https://github.com/nambok/mentedb-mcp/compare/v0.5.54...v0.5.55) - 2026-12-24
+
+### Added
+
+- installing finds what is already there and keeps every message in one place ([#319](https://github.com/nambok/mentedb-mcp/pull/319))
+
+### Fixed
+
+- an update never pauses a memory that works ([#320](https://github.com/nambok/mentedb-mcp/pull/320))
+
+### Other
+
+- *(deps)* bump the cargo-minor-patch group across 1 directory with 4 updates ([#316](https://github.com/nambok/mentedb-mcp/pull/316))
+- update dependencies ([#315](https://github.com/nambok/mentedb-mcp/pull/315))
+- local plugin uses 0.5.54 ([#313](https://github.com/nambok/mentedb-mcp/pull/313))
+
 ## [0.5.54](https://github.com/nambok/mentedb-mcp/compare/v0.5.53...v0.5.54) - 2026-12-24
 
 ### Added

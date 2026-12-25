@@ -525,6 +525,33 @@ impl Launch {
         }
     }
 
+    /// The program that is kept on this computer, using an account. Should
+    /// that not be possible, the way it was started just now.
+    ///
+    /// On Windows hooks go on through npx: Claude Code may run them in a
+    /// PowerShell that does not know `||`, and then there is no second way.
+    pub fn kept() -> Self {
+        let current = Self::current();
+        if cfg!(windows) || current.program != "npx" {
+            return current;
+        }
+        match crate::program::keep_newest() {
+            Ok(program) => Self::program_at(&program),
+            Err(e) => {
+                tracing::warn!(error = %e, "hooks go on using npx");
+                current
+            }
+        }
+    }
+
+    /// A program on this machine, using an account.
+    fn program_at(program: &Path) -> Self {
+        Self {
+            program: program.display().to_string(),
+            args: Vec::new(),
+        }
+    }
+
     /// A program on this machine, using the local database.
     #[cfg(feature = "local")]
     pub fn local(program: &Path, extra: &[String]) -> Self {
@@ -578,9 +605,7 @@ impl Change {
 
     /// Where the version before the last change is kept.
     pub fn backup(&self) -> PathBuf {
-        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
-        name.push(".mentedb-backup");
-        self.path.with_file_name(name)
+        backup_of(&self.path)
     }
 
     pub fn apply(&self) -> anyhow::Result<()> {
@@ -618,6 +643,12 @@ pub fn alone() -> anyhow::Result<std::fs::File> {
     let dir = crate::mentedb_dir().context("no home directory: HOME is not set")?;
     crate::state::lock_file(&dir.join("settings.lock"))
         .with_context(|| format!("could not write to {}", dir.display()))
+}
+
+fn backup_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".mentedb-backup");
+    path.with_file_name(name)
 }
 
 fn read(path: &Path) -> anyhow::Result<Option<String>> {
@@ -670,6 +701,24 @@ fn object<'a>(
                 path.display()
             )
         })
+}
+
+/// The second way of a hook that runs the program kept on this computer: when
+/// that one is missing, damaged or not allowed to run, the hook goes through
+/// npx, and the next session puts it right.
+const OR_NPX: &str = " || npx -y mentedb-mcp@latest hook ";
+
+/// A hook's command line without its second way, if it is the one setup
+/// writes, and whether it had one.
+fn first_way(line: &str) -> (&str, bool) {
+    if let Some((first, run)) = line.rsplit_once(OR_NPX)
+        && first
+            .rsplit_once(" hook ")
+            .is_some_and(|(_, own)| own == run)
+    {
+        return (first, true);
+    }
+    (line, false)
 }
 
 /// A command line in words, as a shell reads them. None when a quote is open.
@@ -727,7 +776,7 @@ struct OurHook {
 /// Read a hook's command line. A line that only mentions this program, or
 /// runs something else as well, is not ours to change.
 fn our_hook(command: &str) -> Option<OurHook> {
-    let words = words(command)?;
+    let words = words(first_way(command).0)?;
     let is_variable = |w: &String| {
         w.split_once('=')
             .is_some_and(|(name, _)| name.chars().all(|c| c.is_alphanumeric() || c == '_'))
@@ -857,9 +906,15 @@ fn add_hooks(
     path: &Path,
 ) -> anyhow::Result<()> {
     let memory = memory_of(&words(command).unwrap_or_default());
+    let kept = crate::program::place().map(|p| Launch::program_at(&p).shell());
+    let second_way = kept.is_some_and(|kept| kept == command);
     let events = object(root, "hooks", path)?;
     for h in hooks {
-        let line = format!("{command} hook {}{suffix}", h.run);
+        let run = format!("{}{suffix}", h.run);
+        let mut line = format!("{command} hook {run}");
+        if second_way {
+            line += &format!("{OR_NPX}{run}");
+        }
         let groups = events
             .entry(h.event)
             .or_insert_with(|| json!([]))
@@ -1309,6 +1364,10 @@ pub fn entry_program_gone(id: ClientId, home: &Path) -> Option<String> {
 
 /// The absolute path a hook runs, if nothing is there.
 pub fn program_gone(command: &str) -> Option<String> {
+    let (command, second_way) = first_way(command);
+    if second_way {
+        return None;
+    }
     let program = words(command)?.into_iter().find(|w| names_us(w))?;
     let path = Path::new(&program);
     (path.is_absolute() && !path.exists()).then_some(program)
@@ -1523,22 +1582,36 @@ pub fn plan_setup(
     Ok(files.changes())
 }
 
-/// Work out how to take our entries out again, without writing anything.
-pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
+/// Takes what is ours out of the text of one file.
+type Strip<'a> = &'a dyn Fn(Option<&str>) -> anyhow::Result<Option<String>>;
+
+/// Settings without our entries. None when that leaves nothing, so that a file
+/// setup made goes again. One that had nothing in it stays as it was.
+fn stripped(
+    path: &Path,
+    raw: &str,
+    strip: impl FnOnce(&mut Map<String, Value>),
+) -> anyhow::Result<Option<String>> {
+    let mut root = parse(path, Some(raw))?;
+    let had = !root.is_empty();
+    strip(&mut root);
+    Ok((!had || !root.is_empty()).then(|| print_json(root)))
+}
+
+/// Go through every file that can have something of ours for this client.
+fn for_each_file(
+    id: ClientId,
+    home: &Path,
+    visit: &mut dyn FnMut(&Path, Strip) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let c = client(id);
-    let mut files = Files::default();
     if let Some((place, format)) = &c.server
         && let Some(path) = server_file(place, home)
-        && installed_argv(c, home).is_none_or(|a| is_ours(&a))
     {
-        files.edit(&path, |raw| {
+        visit(&path, &|raw| {
             let Some(raw) = raw else { return Ok(None) };
             match format {
-                Format::Json(keys, _) => {
-                    let mut root = parse(&path, Some(raw))?;
-                    take_out(&mut root, keys);
-                    Ok(Some(print_json(root)))
-                }
+                Format::Json(keys, _) => stripped(&path, raw, |root| take_out(root, keys)),
                 Format::Toml => {
                     let mut doc = parse_toml(&path, Some(raw))?;
                     let ours = toml_argv(&doc).is_some_and(|a| is_ours(&a));
@@ -1555,11 +1628,9 @@ pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
         })?;
     }
     for path in hook_files(c, home) {
-        files.edit(&path, |raw| {
+        visit(&path, &|raw| {
             let Some(raw) = raw else { return Ok(None) };
-            let mut root = parse(&path, Some(raw))?;
-            remove_hooks(&mut root, is_our_hook);
-            Ok(Some(print_json(root)))
+            stripped(&path, raw, |root| remove_hooks(root, is_our_hook))
         })?;
     }
     let mut texts: Vec<PathBuf> = c
@@ -1571,9 +1642,70 @@ pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
         texts.push(old_cursor_rules(home));
     }
     for path in texts {
-        files.edit(&path, |raw| Ok(raw.and_then(without_instructions)))?;
+        visit(&path, &|raw| Ok(raw.and_then(without_instructions)))?;
     }
+    Ok(())
+}
+
+/// Work out how to take our entries out again, without writing anything.
+pub fn plan_removal(id: ClientId, home: &Path) -> anyhow::Result<Vec<Change>> {
+    let mut files = Files::default();
+    for_each_file(id, home, &mut |path, strip| files.edit(path, strip))?;
     Ok(files.changes())
+}
+
+/// Delete the copies from before our changes, now that ours is out. A copy
+/// that has something the file does not have today is kept: these are returned.
+pub fn drop_backups(id: ClientId, home: &Path) -> Vec<PathBuf> {
+    let mut copies: Vec<(PathBuf, Option<String>)> = Vec::new();
+    for_each_file(id, home, &mut |path, strip| {
+        let at = copies.iter().position(|(p, _)| p == path);
+        let text = match at {
+            Some(at) => copies[at].1.take(),
+            None => match read(&backup_of(path)) {
+                Ok(Some(text)) => Some(text),
+                _ => return Ok(()),
+            },
+        };
+        let text = strip(text.as_deref()).unwrap_or(text);
+        match at {
+            Some(at) => copies[at].1 = text,
+            None => copies.push((path.to_path_buf(), text)),
+        }
+        Ok(())
+    })
+    .ok();
+    let meaning = |text: Option<String>| {
+        let text = text.unwrap_or_default();
+        match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(o)) if o.is_empty() => Value::Null,
+            Ok(v) => v,
+            Err(_) if text.trim().is_empty() => Value::Null,
+            Err(_) => json!(text.trim()),
+        }
+    };
+    let mut kept = Vec::new();
+    for (path, text) in copies {
+        let now = read(&path).unwrap_or(None);
+        if meaning(text) == meaning(now) {
+            std::fs::remove_file(backup_of(&path)).ok();
+        } else {
+            kept.push(backup_of(&path));
+        }
+    }
+    kept
+}
+
+/// Names under which somebody added this program's tools to Claude Code.
+pub fn tools_added(file: &Path) -> Vec<String> {
+    let root = read_settings(file).ok().flatten().unwrap_or_default();
+    let servers = root.get("mcpServers").and_then(Value::as_object);
+    servers
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| is_ours(&argv(entry)))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Where Claude Code keeps servers added with `claude mcp add`.
@@ -1761,9 +1893,9 @@ pub fn ensure_hooks_current(state_dir: &Path) -> Vec<String> {
     for path in hook_files(client(ClientId::ClaudeCode), &home) {
         // With the command line already there, so that this never moves an
         // install from an account to the local database or back.
-        let Some((command, memory)) = our_commands(&path).into_iter().find_map(|c| {
+        let Some((mut command, memory)) = our_commands(&path).into_iter().find_map(|c| {
             let hook = our_hook(&c).filter(|h| h.as_written)?;
-            let (program, _) = c.rsplit_once(" hook ")?;
+            let (program, _) = first_way(&c).0.rsplit_once(" hook ")?;
             Some((program.to_string(), hook.memory))
         }) else {
             continue;
@@ -1772,10 +1904,22 @@ pub fn ensure_hooks_current(state_dir: &Path) -> Vec<String> {
         if crate::claude_code::plugin_on(&path, memory) {
             continue;
         }
+        // Earlier versions started through npx each time.
+        let through_npx = command == Launch::npx().shell();
+        if through_npx {
+            command = Launch::kept().shell();
+        }
         let mut files = Files::default();
         let planned = files.edit(&path, |raw| {
             let mut root = parse(&path, raw)?;
-            add_hooks(&mut root, CLAUDE_CODE_HOOKS, &command, "", false, &path)?;
+            add_hooks(
+                &mut root,
+                CLAUDE_CODE_HOOKS,
+                &command,
+                "",
+                through_npx,
+                &path,
+            )?;
             Ok(Some(print_json(root)))
         });
         if planned.is_err() {
@@ -1965,6 +2109,7 @@ mod tests {
             "\"C:/Users/A B/mentedb-mcp.exe\" --local hook pre-compact",
             r"C:\Users\a\mentedb-mcp.exe --local hook stop",
             r"'/h/it'\''s/mentedb-mcp' --local hook stop",
+            "'/h/a b/bin/mentedb-mcp' hook stop || npx -y mentedb-mcp@latest hook stop",
         ];
         for c in written {
             assert!(our_hook(c).is_some_and(|h| h.as_written), "{c}");
@@ -1981,6 +2126,8 @@ mod tests {
             "cd ~/src/mentedb-mcp && ./lint hook stop",
             "other-tool --watch mentedb-mcp hook stop",
             "npx -y mentedb-mcp@latest hook stop && notify done",
+            "/h/mentedb-mcp hook stop || npx -y mentedb-mcp@latest hook user-prompt",
+            "/h/mentedb-mcp hook stop || npx -y mentedb-mcp@latest hook stop || true",
             "npx -y mentedb-mcp@latest hook lint",
             "mentedb-mcp doctor",
             "'mentedb-mcp hook stop",

@@ -109,7 +109,9 @@ npx mentedb-mcp@latest doctor --fix     # repair what can be repaired without as
 /plugin uninstall mentedb-local@mentedb
 ```
 
-For any other tool, run `npx mentedb-mcp@latest uninstall codex` with its name. Local memories stay in `~/.mentedb`. Delete that folder to erase them.
+Then run `npx mentedb-mcp@latest uninstall claude-code`: it takes out what setup and the plugin put on your computer.
+
+For any other tool, run `npx mentedb-mcp@latest uninstall codex` with its name. Local memories stay in `~/.mentedb`, unless you add `--delete-data`.
 
 ## More
 

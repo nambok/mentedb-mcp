@@ -65,6 +65,16 @@ fn complete(snapshot: &Path) -> bool {
     })
 }
 
+/// Delete the model from its own folder. One that the user named, or that
+/// other programs use, is not ours to delete.
+pub fn remove() {
+    if let Some(root) = crate::mentedb_dir().map(|d| d.join("models")) {
+        std::fs::remove_dir_all(root.join(REPO_DIR)).ok();
+        std::fs::remove_file(root.join(".lock")).ok();
+        std::fs::remove_dir(root).ok();
+    }
+}
+
 /// True when every file is in place, so loading needs no network.
 pub fn installed() -> bool {
     let root = dir();

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.57](https://github.com/nambok/mentedb-mcp/compare/v0.5.56...v0.5.57) - 2026-12-25
+
+### Added
+
+- hooks start without a network or Node, and uninstall leaves nothing behind ([#325](https://github.com/nambok/mentedb-mcp/pull/325))
+
+### Other
+
+- *(deps)* bump toml_edit ([#318](https://github.com/nambok/mentedb-mcp/pull/318))
+- local plugin uses 0.5.56 ([#324](https://github.com/nambok/mentedb-mcp/pull/324))
+- *(deps)* bump windows-sys from 0.61.2 to 0.101.0 ([#317](https://github.com/nambok/mentedb-mcp/pull/317))
+
 ## [0.5.56](https://github.com/nambok/mentedb-mcp/compare/v0.5.55...v0.5.56) - 2026-12-25
 
 ### Added

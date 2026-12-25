@@ -250,6 +250,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     let data_dir = resolve_data_dir(&cli.data_dir);
+    config::keep_private(&data_dir);
 
     match cli.command {
         Some(Commands::Setup { client }) => {

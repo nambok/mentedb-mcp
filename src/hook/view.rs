@@ -124,7 +124,7 @@ pub fn reminder_line(m: &Value) -> String {
     // The same moment can come in another project.
     let project = m["project"].as_str().filter(|p| !p.is_empty());
     let project = project.map(|p| format!(" [{p}]")).unwrap_or_default();
-    format!("- [{id}] {}{project}\n", reminder_text(m))
+    super::item(&format!("[{id}] {}{project}", reminder_text(m)))
 }
 
 /// The line that tells of one change, and what is in front of the assistant
@@ -143,7 +143,7 @@ pub fn correction(c: &Value, list: &[Shown]) -> Option<(String, Vec<Shown>)> {
         .filter(|s| matches!(*s, "done" | "cancelled" | "expired"));
     let line = match (now, state) {
         (Some(_), Some(state)) => {
-            format!("- The reminder \"{}\" is {state}.\n", before.text)
+            format!("The reminder \"{}\" is {state}.", before.text)
         }
         (Some(n), None) => {
             let text = if n["reminder"].is_object() {
@@ -156,12 +156,13 @@ pub fn correction(c: &Value, list: &[Shown]) -> Option<(String, Vec<Shown>)> {
                 )
             };
             format!(
-                "- {told} That has changed. Now: \"{}\"\n",
+                "{told} That has changed. Now: \"{}\"",
                 cut(&text, CORRECTION_CHARS)
             )
         }
-        (None, _) => format!("- {told} That no longer holds.\n"),
+        (None, _) => format!("{told} That no longer holds."),
     };
+    let line = super::item(&line);
     let mut shown = vec![Shown {
         id: id.clone(),
         version: string(c, "version"),

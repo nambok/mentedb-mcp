@@ -13,6 +13,18 @@ pub fn resolve_data_dir(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// The folder holds what was said, so other users of the machine may not look
+/// into it. Only our own folder: one the person chose keeps its permissions.
+pub fn keep_private(data_dir: &Path) {
+    #[cfg(unix)]
+    if data_dir.ends_with(".mentedb") {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700)).ok();
+    }
+    #[cfg(not(unix))]
+    let _ = data_dir;
+}
+
 /// The default cloud API URL, used when an account does not pin its own.
 pub const DEFAULT_CLOUD_URL: &str = "https://api.mentedb.com";
 
@@ -283,6 +295,21 @@ mod tests {
             config.active_account = Some(name.to_string());
         }
         std::fs::write(credentials_path(dir), config.to_json_string().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_our_own_folder_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        for (name, mode) in [(".mentedb", 0o700), ("shared", 0o755)] {
+            let dir = home.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            keep_private(&dir);
+            let now = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(now & 0o777, mode, "{name}");
+        }
     }
 
     #[test]

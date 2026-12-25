@@ -708,6 +708,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                     data_dir,
                     &json!({
                         "kind": "injection_outcome",
+                        "session_id": session_id,
                         "shown_ids": outcome_ids,
                         "assistant_text": assistant,
                     }),
@@ -1234,11 +1235,12 @@ async fn flush_entries(
                     .get("assistant_text")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let session = e["session_id"].as_str().unwrap_or("");
                 // Best effort attention signal; bounded so it never blocks the
                 // queue, and always dropped (it is non-critical, never requeued).
                 let _ = tokio::time::timeout(
                     SINGLE_CALL_TIMEOUT,
-                    backend.record_injection_outcome(&shown, text),
+                    backend.record_injection_outcome(&shown, text, session),
                 )
                 .await;
                 true

@@ -160,12 +160,6 @@ pub struct CompressMemoryRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ExtractFactsRequest {
-    #[schemars(description = "UUID of the memory to extract facts from")]
-    pub id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GdprForgetRequest {
     #[schemars(description = "Subject identifier (agent UUID) whose memories should be forgotten")]
     pub subject: String,

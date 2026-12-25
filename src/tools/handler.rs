@@ -165,7 +165,6 @@ impl MenteDbServer {
                 json!({ "name": "apply_decay", "description": "Time-based salience decay" }),
                 json!({ "name": "compress_memory", "description": "Extract key sentences from a memory" }),
                 json!({ "name": "evaluate_archival", "description": "Categorize memories for keep/archive/delete" }),
-                json!({ "name": "extract_facts", "description": "Subject-predicate-object extraction" }),
                 json!({ "name": "gdpr_forget", "description": "GDPR-compliant deletion with audit" }),
                 json!({ "name": "record_pain", "description": "Record negative experiences for avoidance" }),
                 json!({ "name": "detect_phantoms", "description": "Find knowledge gaps in content" }),

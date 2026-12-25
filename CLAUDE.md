@@ -45,7 +45,7 @@ node scripts/test-install.mjs target/e2e/mentedb-mcp   # Every way to install it
 - `src/tools/reminders.rs`: Reminders: saved with `remind`, listed, marked done, cancelled or moved
 - `src/remind.rs`: What a reminder is for, as an assistant gives it, and the user's clock (local and cloud)
 - `src/tools/hook_support.rs`: Engine calls used by the local daemon for hooks
-- `src/tools/process_turn_analysis.rs`: Analysis helpers (sentiment, phantoms, trajectory, maintenance)
+- `src/tools/process_turn_analysis.rs`: Analysis helpers (phantoms, trajectory, maintenance)
 - `src/tools/context.rs`: Context assembly and stats
 - `src/tools/handler.rs`: ServerHandler impl (get_info, resources)
 - `src/cloud_server.rs`: Cloud-mode MCP server (proxies to API via proxy_tool helper)

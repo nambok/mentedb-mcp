@@ -80,7 +80,7 @@ claude mcp add --scope user mentedb -- <path to mentedb-mcp> --local --with-hook
 ### Several installs in Claude Code
 
 - A plugin next to the hooks of an earlier `setup` for the same memory: the plugin takes those hooks out at its first session and says so. It removes only what setup wrote and nobody changed, and keeps a copy in `settings.json.mentedb-backup`.
-- Local memory and an account both on: only the local one handles your messages, and nothing is sent, until you run `use local` or `use cloud`.
+- Local memory and an account both on: both store and recall, and what both of them know is given to Claude once. An update never switches one off. `use local` or `use cloud` leaves only that one on.
 - `setup` where a plugin does the job already: it says so and adds nothing.
 
 ## Authentication

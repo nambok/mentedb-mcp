@@ -421,6 +421,7 @@ const DATABASE_FILES: &[&str] = &[
     "spool.jsonl",
     "spool.lock",
     "sync_state.json",
+    "told_by_both",
     "wal.log",
     "wal.log.tmp",
 ];

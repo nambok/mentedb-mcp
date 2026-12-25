@@ -2268,7 +2268,7 @@ mod tests {
         let text = format_context(&json!({ "memories": memories }), &[])
             .text
             .unwrap();
-        assert!(text.contains(&steps));
+        assert!(text.contains(&steps.replace('\n', "\n    ")));
         assert!(text.contains("fact 4"));
     }
 

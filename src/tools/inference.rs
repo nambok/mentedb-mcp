@@ -1,15 +1,27 @@
 use super::*;
+use mentedb_cognitive::CognitionStream;
 
 #[rmcp::tool_router(router = tool_router_inference, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
-        description = "Check a text against the facts you pass in known_facts, for contradictions and omissions. Does not search memory."
+        description = "Check a text against the facts you pass in known_facts, for contradictions. The configured language model reads both; without one the tool says so. Does not search memory."
     )]
     async fn check_stream(
         &self,
         Parameters(req): Parameters<CheckStreamRequest>,
     ) -> Result<CallToolResult, McpError> {
-        self.db.feed_stream_token(&req.text);
+        let Some(llm) = self.llm() else {
+            return error_result(
+                "check_stream needs a language model to read the text, and none is configured",
+            );
+        };
+        let judge = match HttpExtractionProvider::new(llm.extraction.clone()) {
+            Ok(provider) => ExtractionLlmJudge::new(provider),
+            Err(e) => return error_result(&format!("The language model is not usable: {e}")),
+        };
+        // A stream of its own, so that no other session's text is in it.
+        let stream = CognitionStream::new(1);
+        stream.feed_token(&req.text);
 
         let facts: Vec<(MemoryId, String)> = req
             .known_facts
@@ -21,7 +33,10 @@ impl MenteDbServer {
             })
             .collect();
 
-        let alerts = self.db.check_stream_alerts(&facts);
+        let alerts = match stream.check_alerts(&facts, judge).await {
+            Ok(alerts) => alerts,
+            Err(e) => return error_result(&format!("The language model did not answer: {e}")),
+        };
         let items: Vec<serde_json::Value> = alerts
             .iter()
             .map(|a| match a {

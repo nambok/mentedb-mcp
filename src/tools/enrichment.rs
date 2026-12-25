@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Turns between two enrichment runs.
 const INTERVAL: u64 = 50;
 
+/// Contradictions settled in one run.
+const SETTLE_PER_RUN: usize = 50;
+
 /// How far enrichment is. Counted here and not by the engine, which goes by
 /// turn numbers: those start again in every session.
 #[derive(Default)]
@@ -57,6 +60,7 @@ impl MenteDbServer {
             false,
         )
         .await;
+        self.settle_contradictions(SETTLE_PER_RUN).await;
         if let Err(e) = self.db.flush() {
             tracing::warn!(error = %e, "post-enrichment flush failed");
         }

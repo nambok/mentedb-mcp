@@ -176,8 +176,14 @@ impl Backend {
     }
 
     /// Close the attention loop: report which injected memories the reply
-    /// drew on. Best-effort; older backends simply ignore it.
-    pub async fn record_injection_outcome(&self, shown_ids: &[String], assistant_text: &str) {
+    /// drew on. A note about that reply comes back to its own session only.
+    /// Best-effort; older backends simply ignore it.
+    pub async fn record_injection_outcome(
+        &self,
+        shown_ids: &[String],
+        assistant_text: &str,
+        session_id: &str,
+    ) {
         if shown_ids.is_empty() {
             return;
         }
@@ -186,7 +192,11 @@ impl Backend {
                 let _ = client
                     .call_tool(
                         "record_injection_outcome",
-                        json!({ "shown_ids": shown_ids, "assistant_text": assistant_text }),
+                        json!({
+                            "shown_ids": shown_ids,
+                            "assistant_text": assistant_text,
+                            "session_id": session_id,
+                        }),
                     )
                     .await;
             }

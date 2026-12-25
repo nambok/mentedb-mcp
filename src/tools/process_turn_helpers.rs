@@ -1,6 +1,9 @@
 use super::*;
 use mentedb::process_turn::ProcessTurnResult;
 
+/// Contradictions settled after one turn; the rest wait for the next one.
+const SETTLE_PER_TURN: usize = 4;
+
 // ── LLM enrichment methods layered on top of engine process_turn ──
 
 impl MenteDbServer {
@@ -41,95 +44,43 @@ impl MenteDbServer {
         }
     }
 
-    /// LLM-powered contradiction verification on memories flagged by heuristic inference.
-    /// The engine's process_turn already creates Contradicts edges heuristically;
-    /// this method uses the LLM to confirm/reject and invalidate the older memory.
+    /// Settle the contradictions this turn brought up, together with any that
+    /// were left open before it: the model reads both memories and says which
+    /// one to believe, and the engine closes the other. Returns how many were
+    /// settled.
     pub(super) async fn verify_contradictions_llm(&self, result: &ProcessTurnResult) -> u32 {
-        let Some(llm) = self.llm() else {
-            return 0;
-        };
         if result.contradiction_count == 0 {
             return 0;
         }
+        self.settle_contradictions(SETTLE_PER_TURN).await
+    }
 
-        let Some(eid) = result.episodic_id else {
+    /// Settle up to `limit` open contradictions, oldest first. Does nothing
+    /// until a language model is configured.
+    pub(super) async fn settle_contradictions(&self, limit: usize) -> u32 {
+        let Some(llm) = self.llm() else {
             return 0;
         };
-        let db = &*self.db;
-        let Ok(new_mem) = db.get_memory(eid) else {
-            return 0;
+        let judge = match HttpExtractionProvider::new(llm.extraction.clone()) {
+            Ok(provider) => ExtractionLlmJudge::new(provider),
+            Err(e) => {
+                tracing::warn!(error = %e, "contradictions were not settled");
+                return 0;
+            }
         };
-
-        // Find memories flagged as contradicting the new episodic memory
-        let contradicting_ids = db.graph().find_all_contradictions(eid);
-        if contradicting_ids.is_empty() {
-            return 0;
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64;
-
-        let mut verified = 0u32;
-        for other_id in &contradicting_ids {
-            let Ok(other_mem) = db.get_memory(*other_id) else {
-                continue;
-            };
-
-            let summary_a = mentedb_cognitive::MemorySummary {
-                id: other_mem.id,
-                content: other_mem.content.clone(),
-                memory_type: other_mem.memory_type,
-                confidence: other_mem.confidence,
-                created_at: other_mem.created_at,
-            };
-            let summary_b = mentedb_cognitive::MemorySummary {
-                id: new_mem.id,
-                content: new_mem.content.clone(),
-                memory_type: new_mem.memory_type,
-                confidence: new_mem.confidence,
-                created_at: new_mem.created_at,
-            };
-
-            match llm
-                .service
-                .detect_contradiction(&summary_a, &summary_b)
-                .await
-            {
-                Ok(mentedb_cognitive::ContradictionVerdict::Contradicts { reason }) => {
-                    let mut old = other_mem.clone();
-                    old.valid_until = Some(now);
-                    let _ = db.store(old);
-                    tracing::info!(
-                        existing = %other_id, new = %eid,
-                        reason = %reason,
-                        "LLM confirmed contradiction, invalidated old memory"
-                    );
-                    verified += 1;
+        match self.db.settle_conflicts_with_llm(judge, limit).await {
+            Ok((0, _)) => 0,
+            Ok((settled, failed)) => {
+                if let Err(e) = self.db.save_rechecked() {
+                    tracing::warn!(error = %e, "could not save settled contradictions");
                 }
-                Ok(mentedb_cognitive::ContradictionVerdict::Supersedes { winner, reason }) => {
-                    let loser = if winner == other_id.to_string() {
-                        &new_mem
-                    } else {
-                        &other_mem
-                    };
-                    let mut old = loser.clone();
-                    old.valid_until = Some(now);
-                    let _ = db.store(old);
-                    tracing::info!(
-                        winner = %winner, reason = %reason,
-                        "LLM found supersession, invalidated loser"
-                    );
-                    verified += 1;
-                }
-                Ok(mentedb_cognitive::ContradictionVerdict::Compatible { .. }) => {
-                    tracing::debug!("LLM says compatible, keeping both");
-                }
-                Err(e) => {
-                    tracing::debug!(error = %e, "LLM contradiction check failed");
-                }
+                tracing::info!(settled, failed, "contradictions settled");
+                settled as u32
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "contradictions were not settled");
+                0
             }
         }
-        verified
     }
 }

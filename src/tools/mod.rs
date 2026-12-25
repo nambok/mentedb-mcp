@@ -25,7 +25,7 @@ use std::sync::Arc;
 use mentedb::{MenteDb, StoreOutcome};
 use mentedb_cognitive::trajectory::DecisionState;
 use mentedb_cognitive::{CognitiveLlmService, PainSignal, TrajectoryNode};
-use mentedb_consolidation::{ArchivalDecision, FactExtractor, ForgetEngine, ForgetRequest};
+use mentedb_consolidation::{ArchivalDecision, ForgetEngine, ForgetRequest};
 use mentedb_context::{AssemblyConfig, ContextAssembler, DeltaTracker, OutputFormat, ScoredMemory};
 use mentedb_core::edge::EdgeType;
 use mentedb_core::memory::{AttributeValue, MemoryType};

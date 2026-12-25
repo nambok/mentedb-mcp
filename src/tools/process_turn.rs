@@ -62,33 +62,6 @@ impl MenteDbServer {
                     .collect::<Vec<_>>()
             );
         }
-        if !result.proactive_recalls.is_empty() {
-            response["proactive_recalls"] = json!(
-                result
-                    .proactive_recalls
-                    .iter()
-                    .map(|pr| json!({
-                        "memory_id": pr.memory_id.to_string(),
-                        "content": &pr.content,
-                        "relevance": pr.relevance,
-                        "action_type": &pr.action_type,
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if !result.detected_actions.is_empty() {
-            response["detected_actions"] = json!(
-                result
-                    .detected_actions
-                    .iter()
-                    .map(|da| json!({
-                        "action_type": &da.action_type,
-                        "detail": &da.detail,
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-
         response.to_string()
     }
 }
@@ -128,8 +101,7 @@ impl MenteDbServer {
         };
 
         // Core pipeline: single call handles embedding, context retrieval,
-        // pain signals, episodic storage, write inference, fact extraction,
-        // action detection, proactive recall, corrections, sentiment,
+        // pain signals, episodic storage, write inference,
         // phantoms, trajectory, speculative cache, and maintenance.
         let mut delta_tracker = self.delta_tracker.lock().await;
         let result = self
@@ -166,7 +138,6 @@ impl MenteDbServer {
             pain_warnings = result.pain_warnings.len(),
             entities_resolved,
             llm_contradictions,
-            sentiment = result.sentiment,
             predictions_count = result.predicted_topics.len(),
             elapsed_ms = elapsed_ms,
             "process_turn complete (engine)"

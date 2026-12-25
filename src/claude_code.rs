@@ -4,9 +4,9 @@
 //! Two rules follow from that, and this module holds both:
 //! - Hooks that setup wrote are taken out again where the plugin for the same
 //!   memory does their job. Only what setup wrote, and a copy is kept.
-//! - Where local memory and an account are both on, only the local one works
-//!   until the person has chosen: what was meant to stay on the computer must
-//!   not leave it because of a second install.
+//! - Where several memories are on, all of them go on working. Finding another
+//!   one never stops one that works, and nobody has to choose. Only `use local`
+//!   and `use cloud` switch one off.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -322,7 +322,6 @@ fn choice(dir: &Path) -> Option<Memory> {
 pub fn choose(dir: &Path, memory: Memory) {
     note(dir, |n| {
         n.choice = Some(memory);
-        n.told.remove("both");
     });
 }
 
@@ -359,23 +358,14 @@ fn started_by() -> Option<Memory> {
 /// What a hook has to do about other installs before its own work.
 #[derive(Default)]
 pub struct Visit {
-    /// The other memory handles this session.
+    /// The person has chosen the other memory for this session.
     pub stand_down: bool,
+    /// Another memory works in this session too.
+    pub both: bool,
     /// For the person, shown once.
     pub person: Option<String>,
     /// For Claude, in every session it is true for.
     pub claude: Option<String>,
-}
-
-pub fn both_line() -> String {
-    format!(
-        "MenteDB is set up twice: on this computer and with your account. Until you choose, only \
-         this computer is used and nothing is sent.\n\
-         Keep it on this computer: {NPX} use local\n\
-         Use my account: {NPX} use cloud\n\
-         Memories that are already stored stay where they are. Nothing is moved or deleted by \
-         itself."
-    )
 }
 
 /// Look at what else is on in this session. Reads a few small files, and
@@ -428,15 +418,12 @@ pub fn visit(mine: Memory, payload: &Value, session_starts: bool) -> Visit {
     if on(mine.other()) {
         // Claude Code has its own list of what is on, so this hook runs even
         // if the settings do not say so. What counts is that both are on.
-        let works = choice(&dir).unwrap_or(Memory::Local);
-        visit.stand_down = works != mine;
-        if !session_starts {
+        let Some(works) = choice(&dir) else {
+            visit.both = true;
             return visit;
-        }
-        if choice(&dir).is_none() && first_to_say(&dir, "both", None) {
-            visit.person = Some(both_line());
-        }
-        if visit.stand_down {
+        };
+        visit.stand_down = works != mine;
+        if visit.stand_down && session_starts {
             let gone = folder.program_gone(works);
             if let Some(program) = gone.filter(|_| !plugins.contains(&works)) {
                 visit.person = Some(format!(
@@ -453,20 +440,10 @@ pub fn visit(mine: Memory, payload: &Value, session_starts: bool) -> Visit {
                 ));
             }
         }
-    } else if mine == Memory::Local && plugin.is_some() && folder.other_data().is_some() {
-        // Two folders with memories: the one the person named is used.
-        visit.stand_down = true;
-        let other = folder.other_data().map(tilde).unwrap_or_default();
-        if session_starts && first_to_say(&dir, "folder", None) {
-            visit.person = Some(format!(
-                "MenteDB: your earlier setup keeps memories in {other}, so that one goes on \
-                 working and the plugin waits. To use the plugin and its own folder: {NPX} \
-                 uninstall claude-code"
-            ));
-        }
+    } else if plugins.contains(&Memory::Local) && folder.other_data().is_some() {
+        // Local memory twice, in two folders.
+        visit.both = true;
     } else if session_starts {
-        // The next time both are on it is news again.
-        no_longer(&dir, "both");
         // The one chosen is gone. If it comes back, that is a new question.
         if choice(&dir) == Some(mine.other()) {
             note(&dir, |n| n.choice = None);

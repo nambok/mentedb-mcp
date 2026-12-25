@@ -343,8 +343,8 @@ pub fn apply(steps: Vec<Step>, memory: Memory, switch: bool) -> anyhow::Result<(
             }
         } else if after.uses_both() {
             println!(
-                "       Your account is on there too. Only this computer is used, nothing is sent. \
-                 Switch the account off: {NPX} use local"
+                "       Your account is on there too, and both keep your memories. For this \
+                 computer only: {NPX} use local"
             );
         }
     }
@@ -675,10 +675,9 @@ pub fn check_installs(report: &mut Report, home: &Path) {
                      nothing",
                     m.word()
                 )),
-                None => report.fail(&format!(
-                    "Claude Code: this computer and your account are both on in {place}. Until you \
-                     choose, only this computer is used. Keep it: {NPX} use local. Use your \
-                     account: {NPX} use cloud"
+                None => report.ok(&format!(
+                    "Claude Code: this computer and your account are both on in {place}, and both \
+                     keep your memories. For one of them only: {NPX} use local or {NPX} use cloud"
                 )),
             }
         }

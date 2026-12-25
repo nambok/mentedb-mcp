@@ -812,7 +812,12 @@ async function steps() {
   }
 
   await step("uninstall takes out our entries only, and data only when asked", async () => {
+    // The model goes too. Kept aside here, so that it is not downloaded twice.
+    const aside = path.join(root, "model aside");
+    fs.cpSync(path.join(data, "models"), aside, { recursive: true });
     await ok(["uninstall", "claude-code"]);
+    assert.ok(!fs.existsSync(path.join(data, "models")), "the model is still there");
+    fs.cpSync(aside, path.join(data, "models"), { recursive: true });
     assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), original);
     assert.ok(!fs.existsSync(path.join(data, "daemon.json")));
     if (!windows) assert.ok(!fs.existsSync(program), "the program is still there");

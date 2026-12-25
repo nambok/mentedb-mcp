@@ -5,11 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "user-prompt"
-            ]
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" user-prompt"
           }
         ]
       }
@@ -19,11 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "stop"
-            ]
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" stop"
           }
         ]
       }
@@ -34,11 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "session-start"
-            ]
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" session-start"
           }
         ]
       }
@@ -49,11 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "post-tool-use"
-            ]
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" post-tool-use"
           }
         ]
       }
@@ -64,11 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "post-tool-use"
-            ]
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" post-tool-use"
           }
         ]
       }
@@ -79,11 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "pre-tool-use"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" pre-tool-use",
             "timeout": 5
           }
         ]
@@ -94,11 +70,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
-              "pre-compact"
-            ]
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/launcher/launch.js\" pre-compact"
           }
         ]
       }

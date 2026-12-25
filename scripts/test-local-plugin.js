@@ -8,7 +8,7 @@ const http = require("http");
 const os = require("os");
 const path = require("path");
 const zlib = require("zlib");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const { test, before, after, beforeEach } = require("node:test");
 
 const src = path.join(__dirname, "..", "plugin-local");
@@ -131,3 +131,48 @@ test("the plugin's version is the one it is pinned to, or people keep the old co
   const read = (...p) => JSON.parse(fs.readFileSync(path.join(src, ...p), "utf8")).version;
   assert.strictEqual(read(".claude-plugin", "plugin.json"), read("launcher", "release.json"), "run scripts/pin-local-plugin.js");
 });
+
+// The hooks of both plugins, as Claude Code starts them: a line for a shell,
+// `sh` or Git Bash, and PowerShell on Windows without Git.
+const hookLines = (name) =>
+  Object.values(JSON.parse(fs.readFileSync(path.join(__dirname, "..", name, "hooks", "hooks.json"), "utf8")).hooks)
+    .flat().flatMap((g) => g.hooks);
+const bash = win ? "C:\\Program Files\\Git\\bin\\bash.exe" : "sh";
+for (const [name, before] of [["plugin", []], ["plugin-local", ["hook"]]]) {
+  test(`${name}: hooks have no args, which Claude Code before 2.1.139 leaves out`, () => {
+    for (const h of hookLines(name)) assert.deepEqual([h.type, "args" in h, "shell" in h], ["command", false, false], h.command);
+  });
+  test(`${name}: every hook line starts the launcher, in a folder with a space`, () => {
+    // Tells what it was started with. The folder is "mentedb plugin .../plugin".
+    const probe = 'console.log(JSON.stringify([__filename, process.argv.slice(2), require("fs").readFileSync(0, "utf8")]))';
+    fs.writeFileSync(path.join(plugin, "launcher", "launch.js"), probe);
+    const file = fs.realpathSync(path.join(plugin, "launcher", "launch.js"));
+    const lines = hookLines(name).map((h) => h.command);
+    assert.equal(lines.length, 7);
+    for (const line of lines) {
+      const event = line.split(" ").pop();
+      const put = line.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin);
+      const start = (shell, args) => {
+        const r = spawnSync(shell, args, { input: '{"a":1}', encoding: "utf8", env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin } });
+        assert.equal(r.status, 0, `${line}: ${r.stderr}`);
+        const [at, argv, input] = JSON.parse(r.stdout);
+        assert.deepEqual([fs.realpathSync(at), argv], [file, [...before, event]], line);
+        return input;
+      };
+      // The shell fills in the folder, or Claude Code has done it before.
+      assert.equal(start(bash, ["-c", line]), '{"a":1}');
+      assert.equal(start(bash, ["-c", put]), '{"a":1}');
+      if (win) start("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", put]);
+    }
+  });
+  test(`${name}: a Windows path reaches the program whole`, () => {
+    for (const root of ["C:\\Users\\Ann Lee\\.claude\\plugins\\cache\\new\\table\\1", "D:\\a\\b"]) {
+      for (const h of hookLines(name)) {
+        const line = h.command.replaceAll("${CLAUDE_PLUGIN_ROOT}", root).replace(/^node /, "printf '%s\\n' ");
+        const words = spawnSync(bash, ["-c", line], { encoding: "utf8" }).stdout.trim().split(/\r?\n/);
+        assert.equal(words[0], `${root}/launcher/launch.js`);
+        assert.equal(words.length, 2 + before.length);
+      }
+    }
+  });
+}

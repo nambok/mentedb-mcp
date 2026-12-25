@@ -10,7 +10,7 @@ Every command, option, variable, hook and tool of `mentedb-mcp`. To install it, 
 | `setup <client>` | Set up a tool: `claude-code`, `codex`, `gemini`, `copilot`, `cursor`, `opencode`, `devin`, `zed`, `cline` or `claude` (Claude Desktop). With `--local`, memories stay on this computer |
 | `update <client>` | Update the tool's settings and instructions. Your own instructions are kept, and so are hooks you changed. Without a name, every tool that is set up |
 | `use local`, `use cloud` | Keep memories on this computer or in your account, and switch the other off. For Claude Code, or for the tool you name: `use local cursor`. Memories that are already stored stay where they are |
-| `uninstall <client>` | Take MenteDB out of a tool. Memories are kept, unless you add `--delete-data`. After the last tool the program, the language model and the hooks' own files go too. A plugin stays on: it tells you how to remove it |
+| `uninstall <client>` | Take MenteDB out of a tool. Memories are kept, unless you add `--delete-data`. After the last tool the program, the language model and the hooks' own files go too. A plugin stays on: it tells you how to remove it. While Claude Code uses MenteDB in another settings folder (`CLAUDE_CONFIG_DIR`), the program and the model stay, and it names that folder |
 | `prepare` | Fetch the language model, check that local memory works and start it |
 | `stop` | Stop the local background program. It starts again when needed |
 | `login` | Authenticate with MenteDB Cloud via browser |

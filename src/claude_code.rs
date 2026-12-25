@@ -325,6 +325,40 @@ pub fn choose(dir: &Path, memory: Memory) {
     });
 }
 
+/// Remember a folder that commands do not find by themselves, because only
+/// CLAUDE_CONFIG_DIR names it. Written once.
+pub fn remember(dir: &Path) {
+    let Ok(dir) = std::path::absolute(dir) else {
+        return;
+    };
+    let usual = crate::home_dir().is_some_and(|home| dir.parent() == Some(Path::new(&home)))
+        && dir.join(SETTINGS).exists()
+        && dir.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name == ".claude" || name.starts_with(".claude-")
+        });
+    if !usual && !notes().contains_key(&dir.display().to_string()) {
+        note(&dir, |_| ());
+    }
+}
+
+/// Remembered folders, apart from those a command finds by itself, that still
+/// use MenteDB. One whose settings cannot be read counts: it may.
+pub fn elsewhere(home: &Path) -> Vec<Folder> {
+    let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let found: Vec<PathBuf> = crate::claude_config_dirs(home)
+        .iter()
+        .map(|dir| real(dir))
+        .collect();
+    notes()
+        .into_keys()
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir() && !found.contains(&real(dir)))
+        .map(Folder::new)
+        .filter(|f| f.broken.is_some() || f.uses(Memory::Local) || f.uses(Memory::Cloud))
+        .collect()
+}
+
 /// Nothing of ours is on any more.
 pub fn forget() {
     if let Some(file) = notes_file() {
@@ -375,6 +409,7 @@ pub fn visit(mine: Memory, payload: &Value, session_starts: bool) -> Visit {
     let Some(dir) = this_folder() else {
         return visit;
     };
+    remember(&dir);
     let folder = Folder::new(dir.clone());
     let plugin = started_by().filter(|m| *m == mine);
 

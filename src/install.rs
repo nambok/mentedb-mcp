@@ -301,6 +301,7 @@ pub fn apply(steps: Vec<Step>, memory: Memory, switch: bool) -> anyhow::Result<(
         if let Some(change) = &step.change {
             change.apply()?;
         }
+        claude_code::remember(&step.folder.dir);
         match step.did {
             Did::Added => println!("  [ok] Added to {settings}"),
             Did::Updated => println!("  [ok] Brought up to date in {settings}"),
@@ -500,6 +501,18 @@ pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyh
             others.join(", ")
         );
     }
+    let elsewhere = claude_code::elsewhere(&home);
+    if delete_data
+        && let Some(f) = elsewhere
+            .iter()
+            .find(|f| f.broken.is_some() || f.uses(Memory::Local))
+    {
+        anyhow::bail!(
+            "Claude Code in {} still uses the memories. Run uninstall with CLAUDE_CONFIG_DIR set \
+             to that folder first. Nothing was changed.",
+            tilde(&f.dir)
+        );
+    }
     println!("\nTaking MenteDB out of {name}\n");
     let kept = {
         let _alone = clients::alone()?;
@@ -525,7 +538,7 @@ pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyh
     } else {
         Vec::new()
     };
-    let nothing_left = clients::all().all(|c| in_use(c, &home).is_none());
+    let nothing_left = elsewhere.is_empty() && clients::all().all(|c| in_use(c, &home).is_none());
     #[cfg(feature = "local")]
     crate::local::forget_client(id, &home, data_dir).await?;
     if nothing_left {
@@ -576,6 +589,13 @@ pub async fn uninstall(id: ClientId, data_dir: &Path, delete_data: bool) -> anyh
                  remove {name}"
             );
         }
+    }
+    for f in &elsewhere {
+        println!(
+            "\nMenteDB is still used in {}, so its program and its model stay. To take it out \
+             there too, run uninstall with CLAUDE_CONFIG_DIR set to that folder.",
+            tilde(&f.dir)
+        );
     }
     println!();
     if !delete_data && crate::hook::has_memories(data_dir) {

@@ -264,6 +264,7 @@ pub async fn forget_client(id: ClientId, home: &Path, data_dir: &Path) -> anyhow
     }
     let local_left = claude_code::folders(home)
         .iter()
+        .chain(&claude_code::elsewhere(home))
         .any(|f| f.uses(Memory::Local))
         || !Install::load(data_dir).clients.is_empty();
     if !local_left && let Some((info, _)) = daemon_client::running(data_dir).await {

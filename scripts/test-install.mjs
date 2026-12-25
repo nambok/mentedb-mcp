@@ -1087,16 +1087,65 @@ const checks = {
   },
 
   async "uninstall elsewhere leaves the memory of another folder working"() {
-    if (windows) return "hooks from setup go through npx there";
-    const c = computer({ login: true, config: "settings of work" });
-    await kept(c, "setup cloud");
-    const work = { ...c.vars };
-    c.vars = {};
-    await c.ok("setup", "claude-code");
-    await c.ok("uninstall", "claude-code");
-    c.vars = work;
-    once(await c.remembers(), "cloud");
-    assert.equal(versionOf(c.program), version);
+    // Known from setup, or only from a session with the plugin.
+    for (const way of ["setup cloud", "setup local", "cloud plugin", "local plugin"]) {
+      const kind = kinds(way);
+      const c = computer({ login: true, config: "settings of work" });
+      const work = { ...c.vars };
+      const model = path.join(c.data, "models", "models--sentence-transformers--all-MiniLM-L6-v2", "part of it");
+      const programs = () => fs.readdirSync(path.join(c.data, "bin")).filter((f) => f.startsWith("mentedb-mcp") || f.startsWith("mcp-")).sort();
+      await ways[way](c);
+      if (way.includes("plugin")) await c.session("the only one");
+      write(model, "x");
+      const note = path.join(c.data, "claude-code.json");
+      const noted = fs.statSync(note).mtimeMs;
+      await c.session("again");
+      assert.equal(fs.statSync(note).mtimeMs, noted, `${way}: noted more than once`);
+      const elsewhere = async (...more) => {
+        c.vars = {};
+        const r = await c.cli(...more);
+        c.vars = { ...work };
+        return r;
+      };
+      const same = ["setup", "claude-code", ...(kind === "local" ? ["--local"] : [])];
+      assert.equal((await elsewhere(...same)).code, 0);
+      const before = windows ? null : programs();
+      const usual = path.join(c.home, ".claude", "settings.json");
+      if (kind === "local") {
+        const settings = text(usual);
+        const r = await elsewhere("uninstall", "claude-code", "--delete-data");
+        assert.equal(r.code, 1, way);
+        assert.match(r.all, /settings of work.*Nothing was changed/s);
+        assert.equal(text(usual), settings);
+      }
+      const r = await elsewhere("uninstall", "claude-code");
+      assert.equal(r.code, 0, r.all);
+      assert.match(r.all, /still used in .*settings of work.*stay/s, way);
+      assert.ok(!fs.existsSync(usual) || !text(usual).includes("mentedb-mcp"));
+      if (before) assert.deepEqual(programs(), before, way);
+      assert.ok(fs.existsSync(model), `${way}: the model is gone`);
+      fs.rmSync(path.join(c.home, "npx-calls"), { force: true });
+      once(await c.remembers(), kind, way);
+      if (!windows) assert.deepEqual(npxCalls(c), [], `${way}: went through npx`);
+
+      // Settings that cannot be read right now may still use it.
+      const mine = text(c.settings);
+      write(c.settings, "{ half");
+      assert.match((await elsewhere("uninstall", "claude-code")).all, /still used in .*settings of work/s);
+      assert.ok(fs.existsSync(model), way);
+      write(c.settings, mine);
+
+      // The last one takes it all, and so does a folder that is gone.
+      await c.off();
+      if (way.includes("setup")) await c.ok("uninstall", "claude-code");
+      else {
+        fs.rmSync(c.config, { recursive: true });
+        await elsewhere("uninstall", "claude-code");
+      }
+      assert.ok(!fs.existsSync(model), `${way}: left for good`);
+      assert.ok(!fs.existsSync(path.join(c.data, "bin")), way);
+      assert.ok(!fs.existsSync(note), way);
+    }
   },
 
   async "hooks of an earlier version leave npx behind by themselves"() {

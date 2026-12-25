@@ -1,6 +1,6 @@
 [package]
 name = "mentedb-mcp"
-version = "0.5.55"
+version = "0.5.56"
 edition = "2024"
 license = "Apache-2.0"
 description = "MCP server for MenteDB, the cognition aware database for AI agent memory"
@@ -20,7 +20,7 @@ tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order keeps the user's key order when setup edits their config.
 serde_json = { version = "1", features = ["preserve_order"] }
-toml_edit = "0.23"
+toml_edit = "0.25"
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -70,7 +70,7 @@ local = [
 vendored-openssl = ["openssl"]
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
 tempfile = "3"

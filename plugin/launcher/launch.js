@@ -17,9 +17,10 @@ const event = process.argv[2];
 
 function main() {
   if (!event) return;
-  if (fs.existsSync(program)) {
+  // Missing, damaged or not allowed to run: npx does it, and puts it right.
+  if (fs.statSync(program, { throwIfNoEntry: false })?.size) {
     const run = spawnSync(program, ["hook", event], { stdio: "inherit", windowsHide: true });
-    if (!run.error) return;
+    if (run.status === 0) return;
   }
   const npx = windows ? "npx.cmd" : "npx";
   const starting = event === "session-start";
@@ -29,7 +30,7 @@ function main() {
     shell: windows,
     // Without a network npm would go on trying for more than a minute, and the
     // person would wait for it.
-    timeout: starting ? 20_000 : 5_000,
+    timeout: 20_000,
   });
   if ((run.error || run.status !== 0) && starting) {
     // A slow connection gets all the time it needs, with nobody waiting.

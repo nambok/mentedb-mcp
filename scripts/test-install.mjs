@@ -84,6 +84,8 @@ class Computer {
     this.data = path.join(this.home, ".mentedb");
     this.config = path.join(this.home, config || ".claude");
     this.settings = path.join(this.config, "settings.json");
+    // The copy that hooks run.
+    this.program = path.join(this.data, "bin", exe);
     this.project = path.join(this.home, "work", "demo");
     this.outputs = [];
     fs.mkdirSync(this.project, { recursive: true });
@@ -285,6 +287,60 @@ const ways = {
   "setup local": (c) => c.ok("setup", "claude-code", "--local"),
   "cloud plugin": (c) => c.plugin("mentedb"),
   "local plugin": (c) => c.plugin("mentedb-local"),
+};
+
+// ---- the program that is kept for the hooks ---------------------------------------
+
+// In place and in use, as after the first session of this version.
+async function kept(c, way) {
+  await ways[way](c);
+  await c.session("the first one");
+  fs.rmSync(path.join(c.home, "npx-calls"), { force: true });
+  assert.equal(versionOf(c.program), version);
+}
+// Hooks as an earlier version wrote them. Returns what this one makes of them.
+async function throughNpx(c) {
+  await ways["setup cloud"](c);
+  const s = read(c.settings);
+  for (const h of Object.values(s.hooks).flat().flatMap((g) => g.hooks)) h.command = h.command.replace(/^.* hook /, "npx -y mentedb-mcp@latest hook ");
+  const now = read(c.settings);
+  write(c.settings, s);
+  fs.rmSync(c.data, { recursive: true });
+  c.login();
+  assert.ok(ours(c).every((x) => x.startsWith("npx ")));
+  return now;
+}
+const versionOf = (program) => (spawnSync(program, ["--version"], { encoding: "utf8" }).stdout || "").trim().split(" ").pop();
+const looked = (c) => path.join(path.dirname(c.program), "mentedb-mcp.looked");
+const ago = (file, hours) => fs.utimesSync(file, Date.now() / 1000 - hours * 3600, Date.now() / 1000 - hours * 3600);
+const npxCalls = (c) => (fs.existsSync(path.join(c.home, "npx-calls")) ? text(path.join(c.home, "npx-calls")).split("\n").filter(Boolean) : []);
+async function until(what, note) {
+  for (let i = 0; i < 200; i++) {
+    try {
+      if (what()) return;
+    } catch {}
+    await sleep(100);
+  }
+  assert.fail(`waited 20 seconds: ${note}`);
+}
+// Another version: says so, and works like the one under test.
+function stubAt(program, says) {
+  const part = path.join(path.dirname(path.dirname(program)), "stub");
+  fs.mkdirSync(path.dirname(program), { recursive: true });
+  write(part, `#!/bin/sh\n[ "$1" = --version ] && { echo mentedb-mcp ${says}; exit; }\nexec '${source}' "$@"\n`);
+  fs.chmodSync(part, 0o755);
+  fs.renameSync(part, program);
+}
+const stub = (c, says) => stubAt(c.program, says);
+const damages = {
+  "missing": (p) => fs.rmSync(p),
+  "the folder missing": (p) => fs.rmSync(path.dirname(p), { recursive: true }),
+  "half written": (p) => {
+    const half = fs.readFileSync(source).subarray(0, 3_000_000);
+    fs.rmSync(p);
+    fs.writeFileSync(p, half, { mode: 0o755 });
+  },
+  "not executable": (p) => fs.chmodSync(p, 0o644),
 };
 
 // ---- what has to be true ---------------------------------------------------------
@@ -807,7 +863,7 @@ const checks = {
   },
 
   async "without a network a hook is quick and the turn is sent later"() {
-    for (const way of ["setup cloud", "cloud plugin"]) {
+    for (const way of windows ? ["cloud plugin"] : ["setup cloud", "cloud plugin"]) {
       const c = computer({ login: true });
       await ways[way](c);
       await c.session("online");
@@ -844,7 +900,7 @@ const checks = {
   },
 
   async "after setup the hooks need neither npx nor Node"() {
-    if (windows) return "PATH is not that simple there";
+    if (windows) return "hooks from setup go through npx there";
     const c = computer({ login: true });
     await ways["setup cloud"](c);
     c.vars.PATH = "/usr/bin:/bin";
@@ -852,37 +908,204 @@ const checks = {
   },
 
   async "a newer version is fetched in the background, once a day"() {
+    if (windows) return "an older version is played by a script";
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      const c = computer({ login: true });
+      await kept(c, way);
+      stub(c, "0.0.1");
+      await c.session("same day");
+      assert.deepEqual(npxCalls(c), [], `${way}: looked again right after it was fetched`);
+      ago(looked(c), 25);
+      for (let i = 0; i < 3; i++) await c.session(`s${i}`);
+      await until(() => versionOf(c.program) === version, `${way}: still the old one`);
+      const fetches = () => npxCalls(c).filter((x) => x.includes("keep-program"));
+      assert.equal(fetches().length, 1, way);
+      await until(() => text(looked(c)) === "done", way);
+      ago(looked(c), 25);
+      await c.session("tomorrow");
+      await until(() => fetches().length === 2 && text(looked(c)) === "done", way);
+      // One that could not be fetched is tried again within hours, not days.
+      ago(looked(c), 25);
+      c.vars.NPX_DOWN = "1";
+      await c.session("offline");
+      await until(() => fetches().length === 3, way);
+      ago(looked(c), 2);
+      await c.session("later");
+      await until(() => fetches().length === 4, `${way}: gave up for a day`);
+    }
+  },
+
+  async "an older version never takes the place of a newer one"() {
+    if (windows) return "a newer version is played by a script";
     const c = computer({ login: true });
-    await ways["setup cloud"](c);
-    const folder = path.join(c.data, "bin");
-    const calls = () => (fs.existsSync(path.join(c.home, "npx-calls")) ? text(path.join(c.home, "npx-calls")).split("\n").filter(Boolean) : []);
-    write(path.join(folder, "mentedb-mcp.version"), "0.0.1");
-    for (let i = 0; i < 3; i++) await c.session(`s${i}`);
-    for (let i = 0; i < 100 && text(path.join(folder, "mentedb-mcp.version")) !== version; i++) await sleep(100);
-    assert.equal(text(path.join(folder, "mentedb-mcp.version")), version);
-    assert.deepEqual(calls(), ["-y mentedb-mcp@latest keep-program"]);
-    const yesterday = Date.now() / 1000 - 25 * 3600;
-    fs.utimesSync(path.join(folder, "mentedb-mcp.looked"), yesterday, yesterday);
-    await c.session("tomorrow");
-    for (let i = 0; i < 100 && calls().length < 2; i++) await sleep(100);
-    assert.equal(calls().length, 2);
-    // An older one never takes the place of a newer one.
-    write(path.join(folder, "mentedb-mcp.version"), "99.0.0");
+    await kept(c, "setup cloud");
+    stub(c, "99.0.0");
     await c.ok("setup", "claude-code");
-    assert.equal(text(path.join(folder, "mentedb-mcp.version")), "99.0.0");
+    assert.equal(versionOf(c.program), "99.0.0");
+    once(await c.remembers(), "cloud");
+  },
+
+  async "memory goes on working with the kept program missing or damaged, and mends it"() {
+    if (windows) return "hooks from setup go through npx there";
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      for (const [what, damage] of Object.entries(damages)) {
+        const c = computer({ login: true });
+        await kept(c, way);
+        damage(c.program);
+        once(await c.remembers(), "cloud", `${way}, ${what}`);
+        assert.equal(versionOf(c.program), version, `${way}, ${what}: not mended`);
+      }
+    }
+  },
+
+  async "a kept program that is damaged in the middle of a session loses no turn"() {
+    if (windows) return "hooks from setup go through npx there";
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      for (const [what, damage] of Object.entries(damages)) {
+        const c = computer({ login: true });
+        await kept(c, way);
+        await c.session("x");
+        damage(c.program);
+        cloud.turns = [];
+        await c.turn("x", "The mill by the river is called Osprey.", "Noted, Osprey.");
+        assert.equal(cloud.turns.filter((t) => t.includes("Osprey")).length, 1, `${way}, ${what}`);
+      }
+    }
+  },
+
+  async "the update finds a damaged or old program in place, and hooks go on"() {
+    if (windows) return "hooks from setup go through npx there";
+    for (const [what, damage] of Object.entries({ ...damages, "too old": (p) => stubAt(p, "0.0.1") })) {
+      const c = computer({ login: true });
+      const direct = await throughNpx(c);
+      write(c.program, "");
+      damage(c.program);
+      once(await c.remembers(), "cloud", what);
+      assert.deepEqual(read(c.settings), direct, what);
+      assert.equal(versionOf(c.program), version, what);
+    }
+  },
+
+  async "where the program cannot be kept, hooks go on through npx"() {
+    if (windows) return "hooks from setup go through npx there";
+    const cannot = {
+      "folder that cannot be written": (c) => (fs.mkdirSync(path.dirname(c.program), { recursive: true }), fs.chmodSync(path.dirname(c.program), 0o500)),
+      "folder that cannot be written, with a program in it": (c) => {
+        stub(c, "99.0.0");
+        write(path.join(path.dirname(c.program), "mentedb-mcp.lock"), "");
+        fs.chmodSync(path.dirname(c.program), 0o500);
+      },
+      "a file where the folder should be": (c) => write(path.dirname(c.program), "mine"),
+      "a folder where the program should be": (c) => write(path.join(c.program, "mine"), "mine"),
+    };
+    for (const [what, block] of Object.entries(cannot)) {
+      const c = computer({ login: true });
+      await throughNpx(c);
+      const before = text(c.settings);
+      block(c);
+      once(await c.remembers(), "cloud", what);
+      assert.equal(text(c.settings), before, what);
+      await c.ok("setup", "claude-code");
+      once(await c.remembers(), "cloud", `${what}, after setup`);
+      const p = computer({ login: true });
+      await ways["cloud plugin"](p);
+      block(p);
+      once(await p.remembers(), "cloud", `${what}, plugin`);
+      for (const x of [c, p]) if (what.includes("written")) fs.chmodSync(path.dirname(x.program), 0o700);
+    }
+    // And once it could: the folder turns read only after the hooks moved.
+    const c = computer({ login: true });
+    await kept(c, "setup cloud");
+    fs.rmSync(c.program);
+    fs.chmodSync(path.dirname(c.program), 0o500);
+    once(await c.remembers(), "cloud", "read only later");
+    fs.chmodSync(path.dirname(c.program), 0o700);
+  },
+
+  async "hooks that start while the program is replaced all work"() {
+    if (windows) return "an older version is played by a script";
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      const c = computer({ login: true });
+      await kept(c, way);
+      cloud.turns = [];
+      const turns = [];
+      for (let i = 0; i < 8; i++) {
+        stub(c, "0.0.1");
+        turns.push(c.cli("keep-program"), c.cli("keep-program"));
+        for (const side of ["a", "b"])
+          turns.push(c.fire("UserPromptSubmit", { session_id: `${i}${side}`, prompt: `Boat ${i}${side} is called Merganser${i}${side}.` })
+            .then(() => c.fire("Stop", { session_id: `${i}${side}`, last_assistant_message: `Noted, Merganser${i}${side}.` })));
+        await sleep(30);
+      }
+      await Promise.all(turns);
+      await c.session("last");
+      await c.turn("last", "The harbour bell rings at seven.", "Noted, at seven.");
+      for (let i = 0; i < 8; i++)
+        for (const side of ["a", "b"])
+          assert.equal(cloud.turns.filter((t) => t.includes(`Noted, Merganser${i}${side}.`)).length, 1, `${way}: ${i}${side}`);
+      assert.equal(versionOf(c.program), version);
+      assert.deepEqual(fs.readdirSync(path.dirname(c.program)).filter((f) => f.startsWith(".")), [], "something was left lying there");
+    }
+  },
+
+  async "a broken update does not take the place of the program that works"() {
+    if (windows) return "a broken version is played by a script";
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      const c = computer({ login: true });
+      await kept(c, way);
+      fs.rmSync(looked(c), { force: true });
+      const fake = path.join(c.home, "bad", "npx");
+      write(fake, '#!/bin/sh\necho "$@" >> "$HOME/npx-calls"\nexit 1\n');
+      fs.chmodSync(fake, 0o755);
+      const usual = c.env().PATH;
+      c.vars.PATH = `${path.dirname(fake)}${path.delimiter}${usual}`;
+      const before = fs.readFileSync(c.program);
+      await c.session("x");
+      await until(() => npxCalls(c).some((x) => x.includes("keep-program")), way);
+      await sleep(300);
+      once(await c.remembers(), "cloud", way);
+      assert.ok(before.equals(fs.readFileSync(c.program)), way);
+      // The next one, which works, is fetched all the same.
+      c.vars.PATH = usual;
+      stub(c, "0.0.1");
+      ago(looked(c), 25);
+      await c.session("fixed");
+      await until(() => versionOf(c.program) === version, `${way}: no more updates`);
+    }
+  },
+
+  async "a version whose hooks crash is replaced by the next one"() {
+    if (windows) return "hooks from setup go through npx there";
+    for (const way of ["setup cloud", "cloud plugin"]) {
+      const c = computer({ login: true });
+      await kept(c, way);
+      write(c.program, '#!/bin/sh\n[ "$1" = --version ] && { echo mentedb-mcp 0.0.1; exit; }\nexit 101\n');
+      fs.chmodSync(c.program, 0o755);
+      once(await c.remembers(), "cloud", way);
+      assert.equal(versionOf(c.program), version, way);
+    }
+  },
+
+  async "uninstall elsewhere leaves the memory of another folder working"() {
+    if (windows) return "hooks from setup go through npx there";
+    const c = computer({ login: true, config: "settings of work" });
+    await kept(c, "setup cloud");
+    const work = { ...c.vars };
+    c.vars = {};
+    await c.ok("setup", "claude-code");
+    await c.ok("uninstall", "claude-code");
+    c.vars = work;
+    once(await c.remembers(), "cloud");
+    assert.equal(versionOf(c.program), version);
   },
 
   async "hooks of an earlier version leave npx behind by themselves"() {
+    if (windows) return "hooks from setup go through npx there";
     const c = computer({ login: true });
-    await ways["setup cloud"](c);
-    const direct = text(c.settings);
-    const program = ours(c)[0].split(" hook ")[0];
-    write(c.settings, direct.replaceAll(JSON.stringify(program).slice(1, -1), "npx -y mentedb-mcp@latest"));
-    fs.rmSync(c.data, { recursive: true });
-    c.login();
-    assert.ok(ours(c).every((x) => x.startsWith("npx ")));
+    const direct = await throughNpx(c);
     await c.session("x");
-    assert.deepEqual(read(c.settings), JSON.parse(direct));
+    assert.deepEqual(read(c.settings), direct);
+    assert.ok(ours(c).every((x) => x.startsWith("/") || x.startsWith("'/")));
     once(await c.remembers(), "cloud");
   },
 
@@ -1025,7 +1248,11 @@ try {
   failed++;
   console.error(e.stack);
 } finally {
-  for (const c of machines) await c.off();
+  for (const c of machines) {
+    await c.off();
+    const folder = path.dirname(c.program);
+    if (fs.existsSync(folder)) fs.chmodSync(folder, 0o700);
+  }
   await sleep(500);
   server.close();
   if (process.env.KEEP) console.log(root);

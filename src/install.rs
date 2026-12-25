@@ -461,6 +461,7 @@ const TRACES: &[&str] = &[
     "spool.lock",
     "spool_batch",
     "start_error.json",
+    "told_by_both",
     "waiting_for_login",
 ];
 

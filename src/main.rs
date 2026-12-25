@@ -303,7 +303,7 @@ async fn main() -> anyhow::Result<()> {
             };
             return hook::run(event, data_dir, options).await;
         }
-        Some(Commands::KeepProgram) => return program::keep().map(|_| ()),
+        Some(Commands::KeepProgram) => return program::keep_newest().map(|_| ()),
         #[cfg(feature = "local")]
         Some(Commands::Daemon) => {
             let guard = log_to_file(&data_dir, "mentedb-daemon.log");

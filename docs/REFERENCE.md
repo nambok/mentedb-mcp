@@ -50,7 +50,7 @@ The two plugins bring these hooks with them. Without a plugin, this command adds
 npx mentedb-mcp@latest setup claude-code
 ```
 
-This writes seven hooks into `~/.claude/settings.json` (and every other Claude Code config directory you use). The hooks run a copy of the program in `~/.mentedb/bin`, so they need neither Node.js nor a network to start. Once a day a session looks for a newer version in the background, and when a release adds a hook event, the next session start registers it, so setup is a one time step. Without a network your turns wait on this computer and are sent later.
+This writes seven hooks into `~/.claude/settings.json` (and every other Claude Code config directory you use). The hooks run a copy of the program in `~/.mentedb/bin`, so they need neither Node.js nor a network to start. If that copy is missing or damaged, they go through npx, and the next session puts it back. On Windows, hooks from `setup` always go through npx. Once a day a session looks for a newer version in the background, which takes over only after it has shown that it runs, and when a release adds a hook event, the next session start registers it, so setup is a one time step. Without a network your turns wait on this computer and are sent later.
 
 | Hook | What it does |
 |------|-------------|

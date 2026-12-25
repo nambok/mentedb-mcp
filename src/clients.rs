@@ -527,20 +527,28 @@ impl Launch {
 
     /// The program that is kept on this computer, using an account. Should
     /// that not be possible, the way it was started just now.
+    ///
+    /// On Windows hooks go on through npx: Claude Code may run them in a
+    /// PowerShell that does not know `||`, and then there is no second way.
     pub fn kept() -> Self {
         let current = Self::current();
-        if current.program != "npx" {
+        if cfg!(windows) || current.program != "npx" {
             return current;
         }
-        match crate::program::keep() {
-            Ok(program) => Self {
-                program: program.display().to_string(),
-                args: Vec::new(),
-            },
+        match crate::program::keep_newest() {
+            Ok(program) => Self::program_at(&program),
             Err(e) => {
                 tracing::warn!(error = %e, "hooks go on using npx");
                 current
             }
+        }
+    }
+
+    /// A program on this machine, using an account.
+    fn program_at(program: &Path) -> Self {
+        Self {
+            program: program.display().to_string(),
+            args: Vec::new(),
         }
     }
 
@@ -695,6 +703,24 @@ fn object<'a>(
         })
 }
 
+/// The second way of a hook that runs the program kept on this computer: when
+/// that one is missing, damaged or not allowed to run, the hook goes through
+/// npx, and the next session puts it right.
+const OR_NPX: &str = " || npx -y mentedb-mcp@latest hook ";
+
+/// A hook's command line without its second way, if it is the one setup
+/// writes, and whether it had one.
+fn first_way(line: &str) -> (&str, bool) {
+    if let Some((first, run)) = line.rsplit_once(OR_NPX)
+        && first
+            .rsplit_once(" hook ")
+            .is_some_and(|(_, own)| own == run)
+    {
+        return (first, true);
+    }
+    (line, false)
+}
+
 /// A command line in words, as a shell reads them. None when a quote is open.
 fn words(line: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
@@ -750,7 +776,7 @@ struct OurHook {
 /// Read a hook's command line. A line that only mentions this program, or
 /// runs something else as well, is not ours to change.
 fn our_hook(command: &str) -> Option<OurHook> {
-    let words = words(command)?;
+    let words = words(first_way(command).0)?;
     let is_variable = |w: &String| {
         w.split_once('=')
             .is_some_and(|(name, _)| name.chars().all(|c| c.is_alphanumeric() || c == '_'))
@@ -880,9 +906,15 @@ fn add_hooks(
     path: &Path,
 ) -> anyhow::Result<()> {
     let memory = memory_of(&words(command).unwrap_or_default());
+    let kept = crate::program::place().map(|p| Launch::program_at(&p).shell());
+    let second_way = kept.is_some_and(|kept| kept == command);
     let events = object(root, "hooks", path)?;
     for h in hooks {
-        let line = format!("{command} hook {}{suffix}", h.run);
+        let run = format!("{}{suffix}", h.run);
+        let mut line = format!("{command} hook {run}");
+        if second_way {
+            line += &format!("{OR_NPX}{run}");
+        }
         let groups = events
             .entry(h.event)
             .or_insert_with(|| json!([]))
@@ -1332,6 +1364,10 @@ pub fn entry_program_gone(id: ClientId, home: &Path) -> Option<String> {
 
 /// The absolute path a hook runs, if nothing is there.
 pub fn program_gone(command: &str) -> Option<String> {
+    let (command, second_way) = first_way(command);
+    if second_way {
+        return None;
+    }
     let program = words(command)?.into_iter().find(|w| names_us(w))?;
     let path = Path::new(&program);
     (path.is_absolute() && !path.exists()).then_some(program)
@@ -1859,7 +1895,7 @@ pub fn ensure_hooks_current(state_dir: &Path) -> Vec<String> {
         // install from an account to the local database or back.
         let Some((mut command, memory)) = our_commands(&path).into_iter().find_map(|c| {
             let hook = our_hook(&c).filter(|h| h.as_written)?;
-            let (program, _) = c.rsplit_once(" hook ")?;
+            let (program, _) = first_way(&c).0.rsplit_once(" hook ")?;
             Some((program.to_string(), hook.memory))
         }) else {
             continue;
@@ -2073,6 +2109,7 @@ mod tests {
             "\"C:/Users/A B/mentedb-mcp.exe\" --local hook pre-compact",
             r"C:\Users\a\mentedb-mcp.exe --local hook stop",
             r"'/h/it'\''s/mentedb-mcp' --local hook stop",
+            "'/h/a b/bin/mentedb-mcp' hook stop || npx -y mentedb-mcp@latest hook stop",
         ];
         for c in written {
             assert!(our_hook(c).is_some_and(|h| h.as_written), "{c}");
@@ -2089,6 +2126,8 @@ mod tests {
             "cd ~/src/mentedb-mcp && ./lint hook stop",
             "other-tool --watch mentedb-mcp hook stop",
             "npx -y mentedb-mcp@latest hook stop && notify done",
+            "/h/mentedb-mcp hook stop || npx -y mentedb-mcp@latest hook user-prompt",
+            "/h/mentedb-mcp hook stop || npx -y mentedb-mcp@latest hook stop || true",
             "npx -y mentedb-mcp@latest hook lint",
             "mentedb-mcp doctor",
             "'mentedb-mcp hook stop",

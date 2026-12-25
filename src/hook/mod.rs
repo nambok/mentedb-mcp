@@ -727,9 +727,10 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                 if !options.local {
                     // For the plugin, which starts it from there next time.
                     if crate::clients::Launch::current().program == "npx" {
-                        crate::program::keep().ok();
+                        crate::program::keep_newest().ok();
+                    } else {
+                        crate::program::look_for_newer();
                     }
-                    crate::program::look_for_newer();
                 }
                 crate::clients::ensure_hooks_current(data_dir)
             } else {

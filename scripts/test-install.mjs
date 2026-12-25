@@ -1229,9 +1229,13 @@ const checks = {
     const c = computer({ login: true });
     await ways["setup cloud"](c);
     await ways["cloud plugin"](c);
+    // On Windows setup keeps none: hooks go through npx there.
+    const program = path.join(c.data, "bin", exe);
+    const there = fs.existsSync(program);
+    assert.equal(there, !windows);
     const r = await c.ok("uninstall", "claude-code");
     assert.match(r.all, /plugin mentedb is still on.*\/plugin uninstall mentedb@mentedb/s);
-    assert.ok(fs.existsSync(path.join(c.data, "bin", exe)), "the plugin still needs the program");
+    assert.equal(fs.existsSync(program), there, "the plugin still needs the program");
     once(await c.remembers(), "cloud");
   },
 

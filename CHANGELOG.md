@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.56](https://github.com/nambok/mentedb-mcp/compare/v0.5.55...v0.5.56) - 2026-12-25
+
+### Added
+
+- the newest engine, and contradictions settled by the model ([#322](https://github.com/nambok/mentedb-mcp/pull/322))
+
+### Other
+
+- local plugin uses 0.5.55 ([#321](https://github.com/nambok/mentedb-mcp/pull/321))
+
 ## [0.5.55](https://github.com/nambok/mentedb-mcp/compare/v0.5.54...v0.5.55) - 2026-12-24
 
 ### Added

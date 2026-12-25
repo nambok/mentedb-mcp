@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.58](https://github.com/nambok/mentedb-mcp/compare/v0.5.57...v0.5.58) - 2026-12-25
+
+### Fixed
+
+- past messages no longer push facts out of recall ([#330](https://github.com/nambok/mentedb-mcp/pull/330))
+- recall returns the best few memories when the best match is weak ([#328](https://github.com/nambok/mentedb-mcp/pull/328))
+
+### Other
+
+- local plugin uses 0.5.57 ([#327](https://github.com/nambok/mentedb-mcp/pull/327))
+
 ## [0.5.57](https://github.com/nambok/mentedb-mcp/compare/v0.5.56...v0.5.57) - 2026-12-25
 
 ### Added

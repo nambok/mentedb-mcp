@@ -2257,7 +2257,7 @@ mod tests {
 
     #[test]
     fn the_steps_of_a_job_are_shown_whole_and_push_nothing_out() {
-        let steps = format!("How to release\n1. {}", "tag it ".repeat(500));
+        let steps = format!("How to release\n1. {}", "tag it, ".repeat(500).trim_end());
         let facts: Vec<_> = (0..5)
             .map(|i| json!({ "id": format!("f{i}"), "memory_type": "semantic", "content": format!("fact {i} {}", "x".repeat(700)) }))
             .collect();

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.60](https://github.com/nambok/mentedb-mcp/compare/v0.5.59...v0.5.60) - 2026-12-26
+
+### Fixed
+
+- a shared common name does not make a message newer news ([#336](https://github.com/nambok/mentedb-mcp/pull/336))
+
+### Other
+
+- local plugin uses 0.5.59 ([#335](https://github.com/nambok/mentedb-mcp/pull/335))
+
 ## [0.5.59](https://github.com/nambok/mentedb-mcp/compare/v0.5.58...v0.5.59) - 2026-12-25
 
 ### Fixed

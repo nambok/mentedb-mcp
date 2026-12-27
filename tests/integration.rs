@@ -676,9 +676,15 @@ fn a_turn_brings_what_is_known_and_a_project_its_history() {
     assert!(
         asked
             .iter()
-            .any(|t| t["known"] == json!(["The kiln fires at 1100 degrees"])),
+            .any(|t| t["known"][0]["content"] == "The kiln fires at 1100 degrees"),
         "{asked:?}"
     );
+
+    // It had to be said again: the memory learns what it was needed for.
+    let told =
+        json!({ "id": asked[0]["known"][0]["id"], "moments": ["set up the kiln for tiles"] });
+    let kept = answer(&p.call_tool("save_facts", json!({ "told_before": [told] })));
+    assert_eq!(kept["learned_moments_of"], json!([told["id"]]), "{kept}");
 
     let ask = |project: &str| json!({ "project": project, "question": "how did it go" });
     let told = answer(&p.call_tool("get_project_history", ask("kiln")));

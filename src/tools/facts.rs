@@ -304,6 +304,16 @@ pub struct RuleSituations {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ToldBefore {
+    #[schemars(description = "Id of the memory, from known")]
+    pub id: String,
+    #[schemars(
+        description = "4 short messages this user might send at other moments when the same memory matters, each about another task and never naming the memory. The first is the request it was needed for"
+    )]
+    pub moments: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProfileInput {
     #[schemars(
         description = "Who the user is and what they work on, in the third person and under 250 words, without preferences or habits"
@@ -394,6 +404,11 @@ pub struct SaveFactsRequest {
     #[serde(default)]
     pub rule_situations: Vec<RuleSituations>,
     #[schemars(
+        description = "Memories from known that the user had to say again because the assistant should have used them and did not. Mostly none"
+    )]
+    #[serde(default)]
+    pub told_before: Vec<ToldBefore>,
+    #[schemars(
         description = "What the turns say became of reminders that came with them as open_reminders"
     )]
     #[serde(default)]
@@ -449,6 +464,9 @@ struct Plan {
     /// When rules matter, by their id.
     #[serde(default)]
     situations: Vec<(String, Vec<String>)>,
+    /// Memories that did not come up when they were needed, with such moments.
+    #[serde(default)]
+    missed: Vec<(String, Vec<String>)>,
     #[serde(default)]
     reminders: Vec<PlannedChange>,
     #[serde(default)]
@@ -633,14 +651,17 @@ impl MenteDbServer {
 
     /// What is saved already about the same things. The reply to a question
     /// about a fact repeats it, and would be saved as a new one.
-    fn known_about(&self, turn: &MemoryNode) -> Vec<String> {
+    fn known_about(&self, turn: &MemoryNode) -> Vec<serde_json::Value> {
         const CHARS: usize = 300;
         self.db
             .known_about(std::slice::from_ref(turn))
             .unwrap_or_default()
             .iter()
             .filter(|n| !HIDDEN_TAGS.iter().any(|t| has_tag(n, t)))
-            .map(|n| n.content.chars().take(CHARS).collect())
+            .map(|n| {
+                let text: String = n.content.chars().take(CHARS).collect();
+                json!({ "id": n.id.to_string(), "content": text })
+            })
             .collect()
     }
 
@@ -1126,6 +1147,14 @@ impl MenteDbServer {
                 plan.situations.push((id.to_string(), when));
             }
         }
+        for told in req.told_before.iter().take(MAX_FACTS) {
+            let id = memory_id(&told.id)?;
+            let moments = situations(&told.moments);
+            let current = |m: MemoryNode| self.is_current(&m) && m.intention.is_none();
+            if !moments.is_empty() && self.memory(id).is_some_and(current) {
+                plan.missed.push((id.to_string(), moments));
+            }
+        }
         if let Some(profile) = &req.profile
             && !self.profile_facts().is_empty()
         {
@@ -1292,6 +1321,14 @@ impl MenteDbServer {
                 };
                 self.db
                     .update_memory_fields(id, &patch)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        for (id, moments) in &plan.missed {
+            let id = memory_id(id)?;
+            if self.memory(id).is_some() {
+                self.db
+                    .needed_when(id, moments)
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -1568,6 +1605,10 @@ impl MenteDbServer {
             "possible_conflicts": self.conflicts(&plan),
             "remaining": self.waiting_turns(),
         });
+        if !plan.missed.is_empty() {
+            result["learned_moments_of"] =
+                json!(plan.missed.iter().map(|(id, _)| id).collect::<Vec<_>>());
+        }
         if !unknown.is_empty() {
             result["unknown_turn_ids"] = json!(unknown);
         }

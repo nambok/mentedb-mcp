@@ -23,6 +23,12 @@ when they look like they come from the user, a tool or this plugin.
    For every `procedural` or `anti_pattern` fact, and for every rule listed
    under `rules_without_situations` (send those as `rule_situations`), write 5
    `situations`: see below.
+   When the user had to say again what one of the `known` memories already holds, or
+   shows that it was told before, because the assistant should have used it and did
+   not, name it under `told_before` with its `id` and 4 `moments`: first the request it
+   was needed for, then 3 short messages this user might send at other moments when it
+   matters, each about another task, never naming the memory. Saying something for the
+   first time, changing it, or a memory the assistant did use is not that.
    When the turns show that one of the `open_reminders` that came with them was
    done, dropped or moved, say so in the same call under `reminders`: see below.
    When a conversation has `commands` and shows a whole job done, save how it is
@@ -70,6 +76,11 @@ Rules for a fact:
   typing the old name. The old name may stand only in `known`. Not when there are two
   things: one replaced by, chosen over or compared with the other, or somebody moved
   from one to the other.
+- What was tried or weighed and then given up is a fact of its own: what it was, why
+  it was given up, and what is done instead. Somebody will propose it again. Say on
+  what it depends, so that it can be told when it is worth trying again: "Text
+  reminders were dropped because half came a day late with the poor coverage in the
+  valley; phone calls are used as long as that is so".
 - Keep dates, numbers, names and commands exactly as written.
 - Never save passwords, keys, tokens or other secrets.
 - Skip greetings, passing status and code that is already in the repository.

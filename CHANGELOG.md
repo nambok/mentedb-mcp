@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.65](https://github.com/nambok/mentedb-mcp/compare/v0.5.64...v0.5.65) - 2026-12-27
+
+### Added
+
+- a fact that is only asked about is not saved again, and a project's history ([#352](https://github.com/nambok/mentedb-mcp/pull/352))
+
+### Other
+
+- local plugin uses 0.5.64 ([#351](https://github.com/nambok/mentedb-mcp/pull/351))
+
 ## [0.5.64](https://github.com/nambok/mentedb-mcp/compare/v0.5.63...v0.5.64) - 2026-12-27
 
 ### Added

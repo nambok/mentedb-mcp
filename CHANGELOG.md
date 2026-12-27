@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.66](https://github.com/nambok/mentedb-mcp/compare/v0.5.65...v0.5.66) - 2026-12-27
+
+### Added
+
+- found by both names, and a memory that was missed learns when it is needed ([#354](https://github.com/nambok/mentedb-mcp/pull/354))
+
+### Other
+
+- local plugin uses 0.5.65 ([#355](https://github.com/nambok/mentedb-mcp/pull/355))
+
 ## [0.5.65](https://github.com/nambok/mentedb-mcp/compare/v0.5.64...v0.5.65) - 2026-12-27
 
 ### Added

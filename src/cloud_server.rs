@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cloud_client::CloudClient;
-use crate::remind::{ListRemindersRequest, Remind, UpdateReminderRequest};
+use crate::remind::{ListRemindersRequest, ProjectHistoryRequest, Remind, UpdateReminderRequest};
 
 // -- Request types (match the cloud API's expected arguments) --
 
@@ -246,6 +246,20 @@ impl CloudMenteDbServer {
     }
 
     #[rmcp::tool(
+        description = "How a project went, from first to last: what was decided, tried, dropped and replaced, with dates. Use it when the user asks how something came about, what was tried before or why it is the way it is now. A search finds what resembles the question, this also what came before and after it."
+    )]
+    async fn get_project_history(
+        &self,
+        Parameters(req): Parameters<ProjectHistoryRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.proxy_tool(
+            "get_project_history",
+            serde_json::to_value(&req).unwrap_or_default(),
+        )
+        .await
+    }
+
+    #[rmcp::tool(
         description = "Delete one memory by UUID when the user says to forget it. If a fact only changed, store the new one instead."
     )]
     async fn forget_memory(
@@ -298,6 +312,7 @@ impl ServerHandler for CloudMenteDbServer {
              4. forget_memory: Delete a memory when the user says 'forget' or 'don't remember that'.\n\
              5. store_memories: Store several memories in one call.\n\
              6. list_reminders, update_reminder: What the user wants to be reminded of. Mark one done once the thing itself is done, not when you brought it up.\n\
+             7. get_project_history: How a project went from first to last, with what was dropped and why.\n\
              \n\
              SCOPE: Set scope: 'always' for hard rules/constraints the user wants enforced every turn. Default 'contextual' is retrieved by similarity.\n\
              ACTION RULES: tag a rule about HOW to perform an action trigger:<action> (trigger:git-commit, trigger:pr-create), so it can surface when that action runs. Do NOT also mark it scope: 'always'.\n\

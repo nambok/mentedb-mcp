@@ -20,7 +20,8 @@ memories arriving automatically, hooks are active.
   yourself. Doubling the loop stores every turn twice and wastes the plan's
   turn allowance. Use the tools only for explicit memory work: the user asks
   what you remember (`list_memories`), asks you to find something
-  (`search_memories`), asks you to forget (`forget_memory`) or to erase for good
+  (`search_memories`), asks how a project went or why it ended up this way
+  (`get_project_history`), asks you to forget (`forget_memory`) or to erase for good
   (`erase_memory`, `erase_session`), or hands you an
   agent file (`ingest_agent_file`).
 - No hooks (Claude Cowork and claude.ai today): run the loop yourself as

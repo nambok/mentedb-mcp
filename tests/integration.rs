@@ -637,6 +637,61 @@ fn a_finished_job_is_saved_as_a_skill() {
     assert_eq!(saved["facts"][0]["replaced"], id, "{saved}");
 }
 
+/// A turn that only asks for a fact comes with that fact, and a project is told
+/// from first to last.
+#[test]
+fn a_turn_brings_what_is_known_and_a_project_its_history() {
+    let mut p = McpProcess::spawn("known_history");
+    p.initialize();
+    let mut turn = |id: u64, user: &str, assistant: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({
+                "user_message": user, "assistant_response": assistant, "turn_id": id,
+                "session_id": "a", "project_context": "Kiln",
+            }),
+        );
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        let turns = got["turns"].as_array().unwrap().clone();
+        let facts = if id == 1 {
+            json!([{ "content": "The kiln fires at 1100 degrees", "memory_type": "semantic",
+                "source_turn_ids": [turns[0]["id"]] }])
+        } else {
+            json!([])
+        };
+        let ids: Vec<Value> = turns.iter().map(|t| t["id"].clone()).collect();
+        p.call_tool(
+            "save_facts",
+            json!({ "facts": facts, "processed_turn_ids": ids }),
+        );
+        turns
+    };
+    let first = turn(1, "The kiln fires at 1100 degrees.", "Noted.");
+    assert!(first.iter().all(|t| t["known"].is_null()), "{first:?}");
+    let asked = turn(
+        2,
+        "How hot does the kiln fire?",
+        "The kiln fires at 1100 degrees.",
+    );
+    assert!(
+        asked
+            .iter()
+            .any(|t| t["known"] == json!(["The kiln fires at 1100 degrees"])),
+        "{asked:?}"
+    );
+
+    let ask = |project: &str| json!({ "project": project, "question": "how did it go" });
+    let told = answer(&p.call_tool("get_project_history", ask("kiln")));
+    assert_eq!(told["project"], "Kiln", "{told}");
+    assert_eq!(told["history"].as_array().unwrap().len(), 1, "{told}");
+    assert_eq!(
+        told["history"][0]["content"],
+        "The kiln fires at 1100 degrees"
+    );
+    let none = answer(&p.call_tool("get_project_history", ask("boat")));
+    assert_eq!(none["known_projects"], json!(["Kiln"]), "{none}");
+}
+
 /// Older conversations in which the same kind of commands were run come along,
 /// and what they have in common is saved as one lesson.
 #[test]

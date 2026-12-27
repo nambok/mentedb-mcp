@@ -14,6 +14,8 @@ Use the tools only when the user asks for memory work:
   `scope: "always"` only for a rule that must apply to every turn.
 - "What do you know about X?": call `search_memories`. If nothing comes back,
   say you have nothing stored. Do not guess.
+- "How did X go?", "why did we end up with this?": call `get_project_history` with
+  the project's name and the question.
 - "That changed": call `store_memory` with `memory_type: "correction"` and
   state the new fact in full.
 - "Remind me to X when Y" or "on Friday": call `store_memory` with what is to be

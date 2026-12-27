@@ -1,4 +1,5 @@
 use super::*;
+use crate::remind::ProjectHistoryRequest;
 
 #[rmcp::tool_router(router = tool_router_memory, vis = "pub")]
 impl MenteDbServer {
@@ -254,6 +255,60 @@ impl MenteDbServer {
                 error_result(&format!("Search failed: {e}"))
             }
         }
+    }
+
+    #[rmcp::tool(
+        description = "How a project went, from first to last: what was decided, tried, dropped and replaced, with dates. Use it when the user asks how something came about, what was tried before or why it is the way it is now. A search finds what resembles the question, this also what came before and after it."
+    )]
+    async fn get_project_history(
+        &self,
+        Parameters(req): Parameters<ProjectHistoryRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        /// About 3,000 tokens.
+        const ROOM: usize = 13_000;
+        const NAMES: usize = 60;
+        let (project, question) = (req.project.trim(), req.question.trim());
+        if project.is_empty() || question.is_empty() {
+            return error_result("project and question are required");
+        }
+        let mut names: Vec<(String, u64)> = self.db.scope_counts().by_project.into_iter().collect();
+        names.retain(|(_, count)| *count > 0);
+        names.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let name = names
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .find(|n| n.to_lowercase() == project.to_lowercase())
+            .unwrap_or(project);
+        let told = match self
+            .db
+            .project_history(name, question, ROOM, None, None, &HIDDEN_TAGS)
+        {
+            Ok(told) => told,
+            Err(e) => return error_result(&format!("Reading the project failed: {e}")),
+        };
+        let result = if told.facts.is_empty() {
+            let known: Vec<&str> = names.iter().take(NAMES).map(|(n, _)| n.as_str()).collect();
+            json!({ "project": project, "history": [], "known_projects": known })
+        } else {
+            let history: Vec<serde_json::Value> = told
+                .facts
+                .iter()
+                .map(|n| {
+                    let mut item = json!({ "date": n.date(), "content": n.content });
+                    if let Some(note) = n.origin_note() {
+                        item["note"] = json!(note);
+                    }
+                    if let Some(until) = n.valid_until {
+                        item["until"] = json!(mentedb::core::memory::date_text(until));
+                    }
+                    item
+                })
+                .collect();
+            json!({ "project": name, "history": history, "left_out": told.left_out })
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            result.to_string(),
+        )]))
     }
 
     #[rmcp::tool(

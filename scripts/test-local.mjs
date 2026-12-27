@@ -369,8 +369,8 @@ async function steps() {
     const tools = await new Tools().open();
     const list = await tools.request("tools/list");
     assert.deepEqual(list.result.tools.map((t) => t.name).sort(), [
-      "forget_memory", "get_unprocessed_turns", "list_reminders", "process_turn", "save_facts", "search_memories",
-      "store_memory", "update_reminder",
+      "forget_memory", "get_project_history", "get_unprocessed_turns", "list_reminders", "process_turn", "save_facts",
+      "search_memories", "store_memory", "update_reminder",
     ]);
     const fact = { content: "The mascot of the demo project is an otter.", memory_type: "semantic" };
     const a = await tools.call("store_memory", fact);

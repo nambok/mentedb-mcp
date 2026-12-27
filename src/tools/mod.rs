@@ -100,11 +100,22 @@ pub(crate) fn hash_embeddings_forced() -> bool {
     std::env::var_os("MENTEDB_FORCE_HASH_EMBEDDINGS").is_some()
 }
 
+/// Memories that are not for reading: what was said, and what the engine keeps
+/// for itself.
+pub(crate) const HIDDEN_TAGS: [&str; 5] = [
+    "turn",
+    "conversation-turn",
+    "action",
+    "community_summary",
+    "user_profile",
+];
+
 /// The tools a session gets unless it asks for all of them.
-pub(crate) const ESSENTIAL_TOOLS: [&str; 8] = [
+pub(crate) const ESSENTIAL_TOOLS: [&str; 9] = [
     "process_turn",
     "store_memory",
     "search_memories",
+    "get_project_history",
     "forget_memory",
     "list_reminders",
     "update_reminder",

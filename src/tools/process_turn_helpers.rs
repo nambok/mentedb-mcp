@@ -80,4 +80,34 @@ impl MenteDbServer {
             }
         }
     }
+
+    /// Link up to `limit` changes to the memories that leaned on how it was,
+    /// so that those are shown with what changed since. Does nothing until a
+    /// language model is configured.
+    pub(super) async fn trace_changes(&self, limit: usize) {
+        let Some(llm) = self.llm() else {
+            return;
+        };
+        let mut changes = self.db.untraced_changes();
+        changes.truncate(limit);
+        if changes.is_empty() {
+            return;
+        }
+        let judge = match HttpExtractionProvider::new(llm.extraction.clone()) {
+            Ok(provider) => ExtractionLlmJudge::new(provider),
+            Err(e) => {
+                tracing::warn!(error = %e, "changes were not traced");
+                return;
+            }
+        };
+        match self.db.trace_changes_with_llm(&changes, judge).await {
+            Ok(done) => tracing::info!(
+                changes = done.changes,
+                in_doubt = done.in_doubt,
+                failed = done.failed,
+                "changes traced"
+            ),
+            Err(e) => tracing::warn!(error = %e, "changes were not traced"),
+        }
+    }
 }

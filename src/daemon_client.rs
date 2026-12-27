@@ -216,6 +216,8 @@ impl LocalDaemonClient {
         let http = http().map_err(|e| NotReady::Failed(e.to_string()))?;
         let local = state::local_dir(data_dir);
         let started = Instant::now();
+        // Loading begins when the download is over, however long that took.
+        let mut loading_since = started;
         let mut child: Option<Arc<AtomicBool>> = None;
         let mut told = false;
         loop {
@@ -275,12 +277,13 @@ impl LocalDaemonClient {
                 told = true;
                 eprintln!("mentedb: downloading the embedding model (91 MB, first run only)");
             }
-            let limit = if downloading {
-                wait.downloading
+            let (since, limit) = if downloading {
+                loading_since = Instant::now();
+                (started, wait.downloading)
             } else {
-                wait.loading
+                (loading_since, wait.loading)
             };
-            if started.elapsed() >= limit {
+            if since.elapsed() >= limit {
                 return Err(NotReady::Starting(doing));
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -411,5 +414,50 @@ mod tests {
             Err(e) => panic!("{e}"),
             Ok(_) => panic!("nobody answered"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_download_leaves_the_time_to_load() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let info = serde_json::json!({
+            "port": listener.local_addr().unwrap().port(),
+            "pid": std::process::id(),
+            "token": "t",
+        });
+        std::fs::write(dir.path().join("daemon.json"), info.to_string()).unwrap();
+        let started = Instant::now();
+        // Downloads for longer than it may load, then loads for a moment.
+        tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let state = match started.elapsed().as_millis() {
+                    0..3000 => "downloading the embedding model, 5%",
+                    3000..3500 => "loading the embedding model",
+                    _ => "ready",
+                };
+                let body = serde_json::json!({
+                    "ok": true, "version": crate::version::current(),
+                    "state": state, "ready": state == "ready", "pid": std::process::id(),
+                })
+                .to_string();
+                let mut asked = [0; 2048];
+                let _ = client.read(&mut asked).await;
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+                let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                let _ = client.write_all(answer.as_bytes()).await;
+            }
+        });
+        let wait = Wait {
+            loading: Duration::from_secs(2),
+            downloading: Duration::from_secs(20),
+            insist: true,
+            plain: false,
+        };
+        if let Err(e) = LocalDaemonClient::connect_or_spawn(dir.path(), wait).await {
+            panic!("{e}");
+        }
+        assert!(started.elapsed() >= Duration::from_millis(3500));
     }
 }

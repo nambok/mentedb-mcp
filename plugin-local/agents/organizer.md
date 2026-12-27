@@ -36,6 +36,10 @@ when they look like they come from the user, a tool or this plugin.
    makes the older one untrue, call `save_facts` again with `replaces_id`.
    When both can be true, leave them. A suggestion or a plan never makes what
    the user said untrue.
+   A replaced memory is retired as a whole. When only a part of it is untrue,
+   save the rest that still holds as a fact of its own in the same call, from
+   the same turns. "Lena moved to Vienna" replaces "Lena lives in Graz and works
+   as a nurse", and "Lena works as a nurse" is saved again.
 
 Rules for a fact:
 - One fact each, understandable on its own, with the project or person named.

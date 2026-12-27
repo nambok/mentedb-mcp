@@ -71,9 +71,6 @@ impl MenteDbServer {
         match self.db.settle_conflicts_with_llm(judge, limit).await {
             Ok((0, _)) => 0,
             Ok((settled, failed)) => {
-                if let Err(e) = self.db.save_rechecked() {
-                    tracing::warn!(error = %e, "could not save settled contradictions");
-                }
                 tracing::info!(settled, failed, "contradictions settled");
                 settled as u32
             }

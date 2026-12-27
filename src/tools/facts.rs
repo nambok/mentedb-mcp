@@ -113,7 +113,7 @@ pub struct FactInput {
     #[schemars(description = "Ids of the turns this fact came from, at least one")]
     pub source_turn_ids: Vec<String>,
     #[schemars(
-        description = "Id of a current memory this fact makes untrue. Without it nothing is replaced"
+        description = "Id of a current memory this fact makes untrue. All of that memory is retired, so save whatever else it says that still holds as a fact of its own. Without an id nothing is replaced"
     )]
     pub replaces_id: Option<String>,
     #[schemars(

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.67](https://github.com/nambok/mentedb-mcp/compare/v0.5.66...v0.5.67) - 2026-12-27
+
+### Fixed
+
+- a slow first download leaves local memory the time to load ([#358](https://github.com/nambok/mentedb-mcp/pull/358))
+
+### Other
+
+- local plugin uses 0.5.66 ([#357](https://github.com/nambok/mentedb-mcp/pull/357))
+
 ## [0.5.66](https://github.com/nambok/mentedb-mcp/compare/v0.5.65...v0.5.66) - 2026-12-27
 
 ### Added

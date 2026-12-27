@@ -177,12 +177,14 @@ impl Backend {
 
     /// Close the attention loop: report which injected memories the reply
     /// drew on. A note about that reply comes back to its own session only.
-    /// Best-effort; older backends simply ignore it.
+    /// `tool_calls` is how many tools ran in the turn, when known; what they
+    /// printed is not sent. Best-effort; older backends simply ignore it.
     pub async fn record_injection_outcome(
         &self,
         shown_ids: &[String],
         assistant_text: &str,
         session_id: &str,
+        tool_calls: Option<u64>,
     ) {
         if shown_ids.is_empty() {
             return;
@@ -196,6 +198,7 @@ impl Backend {
                             "shown_ids": shown_ids,
                             "assistant_text": assistant_text,
                             "session_id": session_id,
+                            "tool_calls": tool_calls,
                         }),
                     )
                     .await;

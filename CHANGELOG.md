@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.61](https://github.com/nambok/mentedb-mcp/compare/v0.5.60...v0.5.61) - 2026-12-27
+
+### Fixed
+
+- replacing a memory keeps what still holds of it ([#339](https://github.com/nambok/mentedb-mcp/pull/339))
+
+### Other
+
+- local plugin uses 0.5.60 ([#338](https://github.com/nambok/mentedb-mcp/pull/338))
+
 ## [0.5.60](https://github.com/nambok/mentedb-mcp/compare/v0.5.59...v0.5.60) - 2026-12-26
 
 ### Fixed

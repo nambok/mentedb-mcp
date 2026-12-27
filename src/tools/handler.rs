@@ -1,8 +1,9 @@
 use super::*;
 
 /// Tools that leave the database as it is.
-const READ_ONLY_TOOLS: [&str; 14] = [
+const READ_ONLY_TOOLS: [&str; 15] = [
     "search_memories",
+    "get_project_history",
     "get_memory",
     "recall_memory",
     "get_unprocessed_turns",
@@ -29,7 +30,8 @@ impl ServerHandler for MenteDbServer {
              3. search_memories: Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
              4. forget_memory: Delete a memory when the user asks to forget.\n\
              5. list_reminders, update_reminder: What the user wants to be reminded of, saved with store_memory and remind. Mark one done once the thing itself is done, not when you brought it up.\n\
-             6. get_unprocessed_turns and save_facts: only when asked to organize memories. Read a batch of stored turns, save the lasting facts in them.\n\
+             6. get_project_history: How a project went from first to last, with what was dropped and why.\n\
+             7. get_unprocessed_turns and save_facts: only when asked to organize memories. Read a batch of stored turns, save the lasting facts in them.\n\
              \n\
              SCOPE: Set scope: 'always' for hard rules/constraints the user wants enforced every turn. Default 'contextual' is retrieved by similarity.\n\
              ACTION RULES: when the user states a rule about HOW to perform a class of action (commit message style, PR format, push policy), tag it trigger:<action> in lowercase kebab case: trigger:git-commit, trigger:pr-create, trigger:git-push. These surface automatically right before that action runs, so do NOT also mark them scope: 'always'.\n\
@@ -178,6 +180,7 @@ impl MenteDbServer {
                 json!({ "name": "get_cognitive_state", "description": "Full cognitive state snapshot" }),
                 json!({ "name": "get_unprocessed_turns", "description": "Stored turns not yet turned into facts" }),
                 json!({ "name": "save_facts", "description": "Save facts taken from stored turns" }),
+                json!({ "name": "get_project_history", "description": "How a project went, from first to last" }),
                 json!({ "name": "list_reminders", "description": "What the user asked to be reminded of" }),
                 json!({ "name": "update_reminder", "description": "Mark a reminder done, cancelled, moved or waiting" }),
                 json!({ "name": "get_stats", "description": "Database statistics" }),

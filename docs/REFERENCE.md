@@ -160,7 +160,7 @@ The `alwaysAllow` list lets memory tools run without approval prompts.
 
 ## Tools
 
-By default the server exposes only the essential tools: 7 in cloud mode (after login), 8 in local mode, where `store_memories` is not available.
+By default the server exposes only the essential tools: 8 in cloud mode (after login), 9 in local mode, where `store_memories` is not available.
 
 | Tool | Description |
 |------|-------------|
@@ -168,12 +168,13 @@ By default the server exposes only the essential tools: 7 in cloud mode (after l
 | `store_memory` | Store an important fact with type, tags, and optional scope. |
 | `store_memories` | Cloud mode only. Store several memories in one batch transaction (one lock and flush, near duplicate rejection). Accepts optional `agent_id` for scoped ownership. |
 | `search_memories` | Search by meaning and keyword, or get full content by memory UUID. Accepts `limit` (default 10, max 50) and `memory_type` filter. |
+| `get_project_history` | How a project went, from first to last: what was decided, tried, dropped and replaced, with dates. Takes the `project` and the `question`; about 13,000 characters at most, and what is closest to the question when there is more. With an unknown name it returns the known ones. |
 | `forget_memory` | Delete a memory by ID. Accepts optional `reason` for audit logging. |
 | `list_reminders` | What the user asked to be reminded of and is not done yet. With `closed`, also what is done, cancelled or expired. |
 | `update_reminder` | Mark a reminder `done`, `cancelled`, `moved` (with the new time or moment) or `waiting` again. |
 | `get_unprocessed_turns`, `save_facts` | Local mode only. Hand out stored turns and save the facts and reminders found in them. Once a day, when there is something new, also the facts your profile is written from. |
 
-The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes 18 tools: the seven above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, `store_memory_multimodal`, `erase_memory`, and `erase_session`.
+The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes 19 tools: the eight above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, `store_memory_multimodal`, `erase_memory`, and `erase_session`.
 
 `forget_memory` removes a memory from recall. `erase_memory` and `erase_session` remove it for good, along with everything derived from it, and return a receipt.
 

@@ -42,6 +42,11 @@ when they look like they come from the user, a tool or this plugin.
    as a nurse", and "Lena works as a nurse" is saved again.
 
 Rules for a fact:
+- `known` lists memories that are already saved and are about the same thing as the
+  turn. When the turn only asks for one, uses it or repeats it, in whatever words
+  and whoever says it, that is no news: do not save it again, nor that it was asked
+  about. Save what the user adds, corrects, decides or has now checked, and what
+  was found out in the turn.
 - One fact each, understandable on its own, with the project or person named.
 - Only what the turns say. Do not guess, and do not turn a question into a
   fact.

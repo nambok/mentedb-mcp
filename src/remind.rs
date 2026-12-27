@@ -26,6 +26,18 @@ pub struct Remind {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProjectHistoryRequest {
+    #[schemars(
+        description = "The project's name, as shown on its memories. With an unknown name the known ones come back"
+    )]
+    pub project: String,
+    #[schemars(
+        description = "What the user wants to know. A large project is cut down to what is closest to it"
+    )]
+    pub question: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ListRemindersRequest {
     #[schemars(
         description = "Also list those that are done, cancelled or expired (default: false)"

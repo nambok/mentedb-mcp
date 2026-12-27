@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.63](https://github.com/nambok/mentedb-mcp/compare/v0.5.62...v0.5.63) - 2026-12-27
+
+### Fixed
+
+- a rule answers a question about it ([#345](https://github.com/nambok/mentedb-mcp/pull/345))
+
+### Other
+
+- local plugin uses 0.5.62 ([#344](https://github.com/nambok/mentedb-mcp/pull/344))
+
 ## [0.5.62](https://github.com/nambok/mentedb-mcp/compare/v0.5.61...v0.5.62) - 2026-12-27
 
 ### Fixed

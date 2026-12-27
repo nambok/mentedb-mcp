@@ -676,9 +676,15 @@ fn a_turn_brings_what_is_known_and_a_project_its_history() {
     assert!(
         asked
             .iter()
-            .any(|t| t["known"] == json!(["The kiln fires at 1100 degrees"])),
+            .any(|t| t["known"][0]["content"] == "The kiln fires at 1100 degrees"),
         "{asked:?}"
     );
+
+    // It had to be said again: the memory learns what it was needed for.
+    let told =
+        json!({ "id": asked[0]["known"][0]["id"], "moments": ["set up the kiln for tiles"] });
+    let kept = answer(&p.call_tool("save_facts", json!({ "told_before": [told] })));
+    assert_eq!(kept["learned_moments_of"], json!([told["id"]]), "{kept}");
 
     let ask = |project: &str| json!({ "project": project, "question": "how did it go" });
     let told = answer(&p.call_tool("get_project_history", ask("kiln")));
@@ -690,6 +696,41 @@ fn a_turn_brings_what_is_known_and_a_project_its_history() {
     );
     let none = answer(&p.call_tool("get_project_history", ask("boat")));
     assert_eq!(none["known_projects"], json!(["Kiln"]), "{none}");
+}
+
+/// What was saved under a name is found under the name that took its place.
+#[test]
+fn a_fact_is_found_by_the_new_name_of_what_it_is_about() {
+    let mut p = McpProcess::spawn("new_name");
+    p.initialize();
+    p.call_tool(
+        "process_turn",
+        json!({
+            "user_message": "Ledgerline listens on port 7070, and we call it Copperfin from today.",
+            "assistant_response": "Noted.", "turn_id": 1, "session_id": "a",
+        }),
+    );
+    let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+    let id = got["turns"][0]["id"].clone();
+    let saved = p.call_tool(
+        "save_facts",
+        json!({ "processed_turn_ids": [id], "facts": [
+            { "content": "Ledgerline listens on port 7070", "memory_type": "semantic",
+              "source_turn_ids": [id] },
+            { "content": "The service is called Copperfin now", "memory_type": "semantic",
+              "source_turn_ids": [id], "renamed": { "old": "Ledgerline", "new": "Copperfin" } },
+        ]}),
+    );
+    let found = p
+        .call_tool(
+            "search_memories",
+            json!({ "query": "Copperfin", "limit": 5 }),
+        )
+        .to_string();
+    assert!(
+        found.contains("Ledgerline listens on port 7070"),
+        "{saved} {found}"
+    );
 }
 
 /// Older conversations in which the same kind of commands were run come along,

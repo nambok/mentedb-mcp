@@ -99,6 +99,14 @@ pub struct GetUnprocessedTurnsRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct Names {
+    #[schemars(description = "What it was called")]
+    pub old: String,
+    #[schemars(description = "What it is called now")]
+    pub new: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct FactInput {
     #[schemars(description = "One fact in one self-contained sentence or two, at most 2000 bytes")]
     pub content: String,
@@ -126,6 +134,11 @@ pub struct FactInput {
         description = "How it was meant: stated (said as true, decided or agreed to), planned (for later, or still considered), suggested (proposed, the user has not agreed), quoted (someone else's view, passed on) or rejected (turned down). Leave out when the turns do not show it"
     )]
     pub status: Option<String>,
+    #[schemars(
+        description = "Only when the fact says that something goes by another name now: both names. Not when one thing took the place of another"
+    )]
+    #[serde(default)]
+    pub renamed: Option<Names>,
     #[schemars(
         description = "For a procedural or anti_pattern fact: 3 to 5 messages someone might send at a moment when it matters without thinking of it, each different and in other words than the rule. It then comes up at such moments"
     )]
@@ -260,6 +273,7 @@ impl SkillInput {
             replaces_id: self.replaces_id,
             said_by: None,
             status: None,
+            renamed: None,
             situations: self.situations,
             remind: None,
         })
@@ -349,6 +363,7 @@ impl LessonInput {
             replaces_id: self.replaces_id,
             said_by: None,
             status: None,
+            renamed: None,
             situations: self.situations,
             remind: None,
         })
@@ -395,6 +410,7 @@ struct PlannedFact {
     content: String,
     memory_type: String,
     tags: Vec<String>,
+    renamed: Option<mentedb::Renamed>,
     entities: Vec<String>,
     sources: Vec<String>,
     replaces: Option<String>,
@@ -1073,6 +1089,10 @@ impl MenteDbServer {
                 content,
                 memory_type: fact.memory_type.clone(),
                 tags,
+                renamed: fact.renamed.as_ref().map(|n| mentedb::Renamed {
+                    old: n.old.clone(),
+                    new: n.new.clone(),
+                }),
                 entities,
                 sources,
                 replaces,
@@ -1215,6 +1235,9 @@ impl MenteDbServer {
             node.intention = fact.intention.clone();
             node.situations = fact.moments.clone();
             node.tags = fact.tags.clone();
+            if let Some(renamed) = &fact.renamed {
+                renamed.note_on(&mut node);
+            }
             node.tags
                 .extend(fact.entities.iter().map(|e| format!("entity:{e}")));
             self.db

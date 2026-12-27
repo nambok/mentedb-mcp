@@ -64,6 +64,12 @@ Rules for a fact:
   resizing images on upload", never "Images are resized on upload". Name whoever
   else said it, write a plan as a plan, and write what was turned down as turned
   down. Most suggestions nobody took up are not worth saving at all.
+- When the turn shows that something now goes by another name, save that as a fact
+  with `renamed`: the `old` name and the `new` one. People rarely say "renamed": they
+  mention a new sign, logo or label, a decision to call it something else, a habit of
+  typing the old name. The old name may stand only in `known`. Not when there are two
+  things: one replaced by, chosen over or compared with the other, or somebody moved
+  from one to the other.
 - Keep dates, numbers, names and commands exactly as written.
 - Never save passwords, keys, tokens or other secrets.
 - Skip greetings, passing status and code that is already in the repository.

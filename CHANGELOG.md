@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.64](https://github.com/nambok/mentedb-mcp/compare/v0.5.63...v0.5.64) - 2026-12-27
+
+### Added
+
+- a memory is shown with what changed since ([#350](https://github.com/nambok/mentedb-mcp/pull/350))
+- say how many tools ran in the turn a reply ended ([#347](https://github.com/nambok/mentedb-mcp/pull/347))
+
+### Other
+
+- local plugin uses 0.5.63 ([#348](https://github.com/nambok/mentedb-mcp/pull/348))
+
 ## [0.5.63](https://github.com/nambok/mentedb-mcp/compare/v0.5.62...v0.5.63) - 2026-12-27
 
 ### Fixed

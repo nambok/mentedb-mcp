@@ -386,7 +386,8 @@ pub(crate) fn add_when_and_who(node: &MemoryNode, item: &mut serde_json::Value) 
     reminders::add(node, item);
 }
 
-/// The same, with the version of the fact this one replaced.
+/// The same, with the version of the fact this one replaced and what changed
+/// since that may have ended it.
 pub(crate) fn add_history(db: &MenteDb, node: &MemoryNode, item: &mut serde_json::Value) {
     add_when_and_who(node, item);
     if let Some(earlier) = db.earlier_version(node.id) {
@@ -395,6 +396,20 @@ pub(crate) fn add_history(db: &MenteDb, node: &MemoryNode, item: &mut serde_json
             "date": earlier.date(),
             "until": node.date(),
         });
+    }
+    let since = db.changes_since(node.id);
+    if !since.is_empty() {
+        item["since"] = since
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.change.id.to_string(),
+                    "content": c.change.content,
+                    "date": c.change.date(),
+                    "why": c.why,
+                })
+            })
+            .collect();
     }
 }
 

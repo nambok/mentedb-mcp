@@ -1701,7 +1701,11 @@ fn day_suffix(m: &serde_json::Value) -> String {
     day_of(m).map(|d| format!(" [{d}]")).unwrap_or_default()
 }
 
-/// Who said it, when that was not the user, and what it was before.
+/// Most changes named beside one memory.
+const SINCE_AT_MOST: usize = 2;
+
+/// Who said it, when that was not the user, what it was before, and what
+/// changed since.
 fn note_suffix(m: &serde_json::Value) -> String {
     let text = |v: &serde_json::Value, field: &str| {
         v.get(field)
@@ -1716,6 +1720,18 @@ fn note_suffix(m: &serde_json::Value) -> String {
     let earlier = m.get("earlier").unwrap_or(&serde_json::Value::Null);
     if let (Some(was), Some(until)) = (text(earlier, "content"), text(earlier, "until")) {
         out += &format!(" (replaced on {until}: {was})");
+    }
+    // What changed after it was written and may have ended it.
+    let since = m.get("since").and_then(|v| v.as_array());
+    for change in since.into_iter().flatten().take(SINCE_AT_MOST) {
+        let (Some(now), Some(date)) = (text(change, "content"), text(change, "date")) else {
+            continue;
+        };
+        out += &format!(" (since then: {now} [{date}], so this may no longer hold");
+        if let Some(why) = text(change, "why") {
+            out += &format!(": {}", why.trim_end_matches('.'));
+        }
+        out.push(')');
     }
     out
 }
@@ -2334,6 +2350,15 @@ mod tests {
                 "content": "A standing desk was suggested", "memory_type": "semantic",
                 "date": "2026-09-01", "note": "said by the assistant",
             },
+            {
+                "content": "Fetch the clay with the bike trailer", "memory_type": "semantic",
+                "date": "2026-03-02",
+                "since": [
+                    { "content": "Ines sold the bike", "date": "2026-05-01", "why": "the bike." },
+                    { "content": "Ines moved away", "date": "2026-04-01" },
+                    { "content": "The studio closed", "date": "2026-03-10", "why": "the studio" },
+                ],
+            },
             // From a backend that sends no date yet.
             { "content": "Tea at four", "memory_type": "semantic", "created_at": "1770000000000000" },
         ]});
@@ -2344,6 +2369,7 @@ mod tests {
             [
                 "- [semantic] The dentist is Dr. Kim (replaced on 2026-10-14: The dentist is Dr. Alvarez) [2026-10-14, relevant, 0.83]",
                 "- [semantic] A standing desk was suggested (said by the assistant) [2026-09-01]",
+                "- [semantic] Fetch the clay with the bike trailer (since then: Ines sold the bike [2026-05-01], so this may no longer hold: the bike) (since then: Ines moved away [2026-04-01], so this may no longer hold) [2026-03-02]",
                 "- [semantic] Tea at four [2026-02-02]",
             ]
         );

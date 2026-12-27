@@ -379,6 +379,26 @@ fn assistant_reply(payload: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
+/// How many tools ran in the turn that ended, from the transcript. None when it
+/// does not tell: no transcript, or not one in which the turn can be found.
+fn tools_run(payload: &serde_json::Value) -> Option<usize> {
+    let raw = std::fs::read_to_string(payload["transcript_path"].as_str()?).ok()?;
+    let mut ran = 0;
+    for l in raw.lines().rev() {
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(l) else {
+            continue;
+        };
+        let content = &m["message"]["content"];
+        if m["type"] == "user" && content.is_string() {
+            return Some(ran);
+        }
+        ran += content.as_array().map_or(0, |blocks| {
+            blocks.iter().filter(|b| b["type"] == "tool_use").count()
+        });
+    }
+    None
+}
+
 /// Put `line` above `text`.
 fn prepend(line: String, text: String) -> String {
     if text.is_empty() {
@@ -727,6 +747,7 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
                         "session_id": session_id,
                         "shown_ids": outcome_ids,
                         "assistant_text": assistant,
+                        "tool_calls": tools_run(&payload),
                     }),
                 );
             }
@@ -1269,7 +1290,12 @@ async fn flush_entries(
                 // queue, and always dropped (it is non-critical, never requeued).
                 let _ = tokio::time::timeout(
                     SINGLE_CALL_TIMEOUT,
-                    backend.record_injection_outcome(&shown, text, session),
+                    backend.record_injection_outcome(
+                        &shown,
+                        text,
+                        session,
+                        e["tool_calls"].as_u64(),
+                    ),
                 )
                 .await;
                 true
@@ -2154,11 +2180,14 @@ mod tests {
         let payload = json!({ "transcript_path": path });
         std::fs::write(&path, &transcript).unwrap();
         assert_eq!(assistant_reply(&payload), "the reply");
+        assert_eq!(tools_run(&payload), Some(1));
         // A turn without a reply does not borrow the one before.
         transcript.push('\n');
         transcript.push_str(&line("user", json!("third")));
         std::fs::write(&path, &transcript).unwrap();
         assert_eq!(assistant_reply(&payload), "");
+        assert_eq!(tools_run(&payload), Some(0));
+        assert_eq!(tools_run(&json!({})), None);
         assert_eq!(assistant_reply(&json!({})), "");
     }
 

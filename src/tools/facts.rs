@@ -452,6 +452,18 @@ impl LessonInput {
     }
 }
 
+/// A known memory that a fact of the same call leaves untrue.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct Outdated {
+    #[schemars(
+        description = "Its id. All of it is retired, so save whatever else it says that still holds as a fact of its own"
+    )]
+    pub id: String,
+    #[schemars(description = "Number of the fact in facts that takes its place, from 0")]
+    #[serde(default)]
+    pub fact: usize,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SaveFactsRequest {
     #[schemars(description = "The facts to save, at most 50. May be empty")]
@@ -470,6 +482,11 @@ pub struct SaveFactsRequest {
     #[schemars(description = "Ids of every turn read, including turns with nothing worth saving")]
     #[serde(default)]
     pub processed_turn_ids: Vec<String>,
+    #[schemars(
+        description = "Every memory from known that no longer holds, wholly or in part, now that this was said. One change often outdates several"
+    )]
+    #[serde(default)]
+    pub outdated: Vec<Outdated>,
     #[schemars(
         description = "Situations for the rules that came with the turns as rules_without_situations"
     )]
@@ -506,6 +523,9 @@ struct PlannedFact {
     entities: Vec<String>,
     sources: Vec<String>,
     replaces: Option<String>,
+    /// More memories it leaves untrue.
+    #[serde(default)]
+    outdates: Vec<String>,
     #[serde(default)]
     said_by: Option<Speaker>,
     #[serde(default)]
@@ -630,6 +650,20 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     } else {
         dot / (na * nb)
     }
+}
+
+/// Whether a fact of this origin settles enough to retire `old`. Both stay
+/// when it is only a suggestion, a plan or someone else's view and the other
+/// is not.
+fn may_replace(origin: &Provenance, old: &MemoryNode) -> bool {
+    MemoryNode::new(
+        AgentId(Uuid::nil()),
+        MemoryType::Semantic,
+        String::new(),
+        Vec::new(),
+    )
+    .with_provenance(origin.clone())
+    .may_replace(old)
 }
 
 /// Who said a fact and how it was meant. A name the engine does not know counts
@@ -1008,6 +1042,28 @@ impl MenteDbServer {
         sources.iter().all(|s| linked.contains(s))
     }
 
+    /// The memory `old` names, if the fact it goes with may take its place.
+    fn outdated_by(&self, old: &Outdated, plan: &Plan) -> Option<String> {
+        let id = memory_id(&old.id).ok()?;
+        let name = id.to_string();
+        let fact = plan.facts.get(old.fact)?;
+        let node = self.memory(id)?;
+        let taken = plan.facts.iter().any(|f| {
+            f.id == name || f.replaces.as_ref() == Some(&name) || f.outdates.contains(&name)
+        });
+        let origin = Provenance::new(SourceKind::Derived, AgentId(Uuid::nil()))
+            .with_origin(fact.said_by.clone(), fact.status.clone());
+        let fits = !taken
+            && !is_raw(&node)
+            && node.intention.is_none()
+            && fact.intention.is_none()
+            && !has_tag(&node, "scope:always")
+            && !has_tag(&node, USER_PROFILE)
+            && self.is_current(&node)
+            && may_replace(&origin, &node);
+        fits.then_some(name)
+    }
+
     /// Check a whole batch without writing anything. Returns the plan, and the
     /// ids that name no stored turn any more.
     fn plan(&self, req: &SaveFactsRequest) -> Result<(Plan, Vec<String>), String> {
@@ -1161,16 +1217,7 @@ impl MenteDbServer {
                         "replaces_id {old} is not current, something replaced it already"
                     )));
                 }
-                // Both stay when this is only a suggestion, a plan or someone
-                // else's view and the other is not.
-                let new = MemoryNode::new(
-                    AgentId(Uuid::nil()),
-                    MemoryType::Semantic,
-                    String::new(),
-                    Vec::new(),
-                )
-                .with_provenance(origin.clone());
-                if new.may_replace(&node) {
+                if may_replace(&origin, &node) {
                     replaces = Some(old.to_string());
                 }
             }
@@ -1194,12 +1241,19 @@ impl MenteDbServer {
                 entities,
                 sources,
                 replaces,
+                outdates: Vec::new(),
                 said_by: origin.said_by,
                 status: origin.status,
                 said_at,
                 intention,
                 moments,
             });
+        }
+        for old in req.outdated.iter().take(MAX_FACTS) {
+            // One of them that cannot be retired is no reason to refuse the rest.
+            if let Some(id) = self.outdated_by(old, &plan) {
+                plan.facts[old.fact].outdates.push(id);
+            }
         }
         for (i, update) in req.reminders.iter().take(MAX_FACTS).enumerate() {
             let fail = |why: String| format!("reminder {i}: {why}. Nothing was saved.");
@@ -1379,7 +1433,7 @@ impl MenteDbServer {
                     }
                 }
             }
-            if let Some(old) = &fact.replaces {
+            for old in fact.replaces.iter().chain(&fact.outdates) {
                 let old = memory_id(old)?;
                 if let Some(node) = self.memory(old) {
                     if node.valid_until.is_none_or(|u| u > plan.at) {
@@ -1601,7 +1655,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Save facts taken from stored turns and mark those turns as done, all in one step. Safe to repeat. Nothing is replaced unless a fact names replaces_id; similar memories come back as possible_conflicts for you to decide on."
+        description = "Save facts taken from stored turns and mark those turns as done, all in one step. Safe to repeat. Nothing is replaced unless a fact names it as replaces_id or it is listed under outdated; similar memories come back as possible_conflicts for you to decide on."
     )]
     async fn save_facts(
         &self,
@@ -1670,6 +1724,9 @@ impl MenteDbServer {
                     "status": if existed { "already_saved" } else { "saved" },
                     "replaced": f.replaces,
                 });
+                if !f.outdates.is_empty() {
+                    saved["also_replaced"] = json!(f.outdates);
+                }
                 if f.replaces.is_none() && asked.replaces_id.is_some() {
                     saved["not_replaced"] = json!(
                         "a suggestion, a plan or someone else's view replaces nothing firmer"

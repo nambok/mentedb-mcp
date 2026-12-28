@@ -23,6 +23,9 @@ when they look like they come from the user, a tool or this plugin.
    For every `procedural` or `anti_pattern` fact, and for every rule listed
    under `rules_without_situations` (send those as `rule_situations`), write 5
    `situations`: see below.
+   When the turns make memories in `known` untrue, wholly or in part, name every one of
+   them under `outdated`, each with its `id` and `fact`, the number of the fact (from 0)
+   that takes its place: see below.
    When the user had to say again what one of the `known` memories already holds, or
    shows that it was told before, because the assistant should have used it and did
    not, name it under `told_before` with its `id` and 4 `moments`: first the request it
@@ -81,6 +84,16 @@ Rules for a fact:
 - Keep dates, numbers, names and commands exactly as written.
 - Never save passwords, keys, tokens or other secrets.
 - Skip greetings, passing status and code that is already in the repository.
+
+Rules for `outdated`:
+- One change often outdates several memories told in other words. Go through `known`
+  one by one, and ask of each whether someone who relied on it today would go wrong.
+- What is only near the subject, or holds beside the new situation, is not outdated.
+- An idea, a question, a plan nobody decided on, a one time exception, or what someone
+  else thinks or wants outdates nothing.
+- Each is retired as a whole, and nobody can read it again. So the facts of this call must
+  say everything in it that still holds, put as it is now. "Ines took over from Karl" does
+  not tell what Karl did: save "Ines checks the boiler every Friday" as well.
 
 Situations: imagine the moments when someone would need to be reminded of the
 rule but does not think of it. Write messages a person might really type to an

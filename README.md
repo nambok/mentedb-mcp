@@ -20,18 +20,14 @@ Then choose where your memories are kept, and install that one:
 |---|---|---|
 | **Install** | `/plugin install mentedb-local@mentedb` | `/plugin install mentedb@mentedb` |
 | **Account** | None | A MenteDB account |
-| **Key** | None | `MENTEDB_API_KEY`, from [app.mentedb.com/connect](https://app.mentedb.com/connect) |
+| **Then** | Start a new session | Start a new session and type `/mentedb:login` |
 | **Memories are kept** | In `~/.mentedb` on your computer | In MenteDB Cloud, the same on all your devices |
 | **Model that writes the facts** | The Claude account already signed in to Claude Code. It counts toward your normal usage and can be turned off in the plugin's settings | Included |
 | **Needs** | Node.js 18 or newer | Node.js 18 or newer |
 
-For the cloud plugin, set the key in the environment Claude Code runs with:
+`/mentedb:login` opens your browser. Sign in or make an account there, choose Connect, and go on: memory works from your next message. There is no key to copy.
 
-```bash
-export MENTEDB_API_KEY=mdb_...
-```
-
-Start a new session. To check that it works, say `My favorite test color is teal.`, type `/clear`, then ask `What is my favorite test color?` The first local session downloads the program and a small language model, so memory may be missing from your first prompt or two.
+To check that it works, say `My favorite test color is teal.`, type `/clear`, then ask `What is my favorite test color?` The first local session downloads the program and a small language model, so memory starts after a minute or two.
 
 Did you set MenteDB up in Claude Code before? Leave it as it is. The plugin takes the old hooks out at its first session and tells you. If your computer and the cloud are both on, both keep your memories. To use one of them only:
 
@@ -61,11 +57,10 @@ You can also name the tool, for example `setup codex --local`.
 | Claude Desktop | `claude` | The assistant calls it, once you add the instruction that setup prints |
 | opencode, Zed, Cline, Devin Desktop | `opencode`, `zed`, `cline`, `devin` | The assistant calls it |
 
-To use the cloud instead, leave out `--local` and sign in:
+To use the cloud instead, leave out `--local`. Setup then opens your browser to sign in:
 
 ```bash
 npx mentedb-mcp@latest setup cursor
-npx mentedb-mcp@latest login
 ```
 
 On claude.ai and in the Claude apps there is nothing to install. Add `https://api.mentedb.com/mcp` as a custom connector and sign in.

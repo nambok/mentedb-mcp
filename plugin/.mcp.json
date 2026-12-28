@@ -1,10 +1,11 @@
 {
   "mcpServers": {
     "mentedb": {
-      "url": "https://api.mentedb.com/mcp",
-      "headers": {
-        "Authorization": "Bearer ${MENTEDB_API_KEY}"
-      }
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/launcher/launch.js",
+        "serve"
+      ]
     }
   }
 }

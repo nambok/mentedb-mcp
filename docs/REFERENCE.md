@@ -324,6 +324,8 @@ Options:
 | `MENTEDB_API_KEY` | `mdb_` API key; when set it takes precedence over the logged in account |
 | `MENTEDB_API_URL` | Override cloud API URL (default: https://api.mentedb.com) |
 | `MENTEDB_CLOUD_URL` | Override cloud dashboard URL (for login flow) |
+| `MENTEDB_NO_BROWSER` | `1` makes `login` print its link instead of opening the browser |
+| `MENTEDB_ACCOUNT_ONLY` | `1` makes the memory tools use the account only, and offer every tool the cloud has. The cloud plugin sets it |
 | `MENTEDB_LLM_PROVIDER` | LLM provider: `openai`, `anthropic`, `ollama`, `mock` |
 | `MENTEDB_LLM_API_KEY` | API key for LLM extraction (falls back to `OPENAI_API_KEY`) |
 | `MENTEDB_LLM_MODEL` | Model name override |

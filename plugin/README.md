@@ -11,20 +11,24 @@ context that survives compaction.
 /plugin install mentedb@mentedb
 ```
 
-Set your API key (from app.mentedb.com/connect) in the environment Claude
-runs with:
+Start a new session and sign in:
 
 ```
-export MENTEDB_API_KEY=mdb_...
+/mentedb:login
 ```
 
-That is the whole setup. The bundled hooks and the MCP connection both
-authenticate from `MENTEDB_API_KEY` directly, no login step.
+Your browser opens. Sign in or make an account there and choose Connect. That
+is the whole setup: memory works from your next message, and there is no key to
+copy. What you said before signing in is kept and sent then.
+
+On a remote computer, over SSH, run `npx mentedb-mcp@latest login` in a
+terminal there. On a machine without a person, set `MENTEDB_API_KEY` to a key
+from app.mentedb.com/connect; it is used before any sign in.
 
 ## What it bundles
 
-- The MenteDB MCP server connection, wired to your account through
-  `MENTEDB_API_KEY`, no URL pasting.
+- The memory tools, connected to the account you signed in to.
+- `/mentedb:login`, to sign in or to change accounts.
 - The `memory` skill: standing instructions that make Claude recall relevant
   context before every reply and capture every completed turn, without being
   asked. The skill is surface aware: where lifecycle hooks are active it

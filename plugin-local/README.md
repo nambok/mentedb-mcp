@@ -13,7 +13,7 @@ You need Claude Code and Node.js 18 or newer. Inside Claude Code, run:
 ```
 
 Then start a new session. The first one downloads the program and a small
-language model, so memory may be missing from your first prompt or two.
+language model, so memory starts after a minute or two.
 
 ## Check that it works
 

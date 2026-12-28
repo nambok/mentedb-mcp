@@ -47,6 +47,11 @@ const server = http.createServer((req, res) => {
     cloud.calls.push({ url: req.url, name: call.name, body });
     if (!cloud.valid || req.headers.authorization !== "Bearer mdb_invented") return answer(401, {});
     if (req.url === "/api/me") return answer(200, { email: "someone@example.com", plan: "free" });
+    if (req.url === "/mcp") {
+      assert.equal(call.method, "tools/list");
+      const named = (name) => ({ name, title: name, description: "invented", inputSchema: { type: "object", properties: {} }, annotations: null });
+      return answer(200, { jsonrpc: "2.0", id: call.id, result: { tools: ["process_turn", "store_memory", "only_in_the_cloud"].map(named) } });
+    }
     const tool = (value) => answer(200, { content: [{ type: "text", text: JSON.stringify(value) }], is_error: false });
     const args = call.arguments || {};
     if (call.name === "process_turn") cloud.turns.push(`User: ${args.user_message}\nAssistant: ${args.assistant_response}`);
@@ -205,6 +210,51 @@ class Computer {
       this.outputs.push(r.out);
     }
     return results.filter((r) => r.out.trim());
+  }
+  // The memory tools as Claude Code starts them for the plugin.
+  tools() {
+    const at = path.join(this.config, "plugins", "cache", "mentedb", "mentedb", "1");
+    const { command, args } = read(path.join(at, ".mcp.json")).mcpServers.mentedb;
+    assert.equal(command, "node");
+    const child = spawn(process.execPath, args.map((a) => a.replaceAll("${CLAUDE_PLUGIN_ROOT}", at)), {
+      env: this.env({ CLAUDE_PLUGIN_ROOT: at }),
+      cwd: this.project,
+    });
+    const told = [];
+    let rest = "";
+    child.stdout.on("data", (d) => {
+      const lines = (rest + d).split("\n");
+      rest = lines.pop();
+      told.push(...lines.filter(Boolean).map((l) => JSON.parse(l)));
+    });
+    child.stdin.on("error", () => {});
+    let id = 0;
+    const send = (m) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
+    const ask = async (method, params = {}) => {
+      const mine = ++id;
+      send({ id: mine, method, params });
+      await until(() => told.some((m) => m.id === mine), `${method} has no answer`);
+      return told.find((m) => m.id === mine).result;
+    };
+    return {
+      told,
+      open: async () => {
+        const hello = await ask("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+        send({ method: "notifications/initialized" });
+        return hello;
+      },
+      names: async () => (await ask("tools/list")).tools.map((t) => t.name),
+      call: (name, args = {}) => ask("tools/call", { name, arguments: args }),
+      close: () => (child.stdin.end(), child.kill()),
+    };
+  }
+  // /mentedb:login, as the plugin's command file has it.
+  async signIn() {
+    const at = path.join(this.config, "plugins", "cache", "mentedb", "mentedb", "1");
+    const [, line] = /^!`(.+)`$/m.exec(fs.readFileSync(path.join(at, "commands", "login.md"), "utf8"));
+    const r = await this.start(bash, ["-c", line.replaceAll("${CLAUDE_PLUGIN_ROOT}", at.replaceAll("\\", "/"))]);
+    assert.equal(r.code, 0, r.err);
+    return { ...r, link: /https?:\/\/\S+\/auth\/device\S+/.exec(r.out)?.[0] };
   }
   // What the person sees of a set of hooks.
   static said(results) {
@@ -647,7 +697,7 @@ const checks = {
       const r = await c.remembers(`puffin${made}`);
       nothing(r, way);
       assert.equal(r.first.length, 1);
-      assert.match(r.first[0], /sign in: npx mentedb-mcp@latest login/);
+      assert.match(r.first[0], way === "cloud plugin" ? /sign in: type \/mentedb:login/ : /sign in: npx mentedb-mcp@latest login/);
       assert.deepEqual(r.second, []);
       assert.ok(!fs.existsSync(path.join(c.data, "records.db")), "it went into a database here");
       const d = await c.cli("doctor");
@@ -897,6 +947,92 @@ const checks = {
     assert.match(said[0], /could not be downloaded.*keeps trying/s);
     delete c.vars.NPX_DOWN;
     once(await c.remembers(), "cloud");
+  },
+
+  async "one sign in from inside a session is all the cloud plugin needs"() {
+    for (const kept of [false, true]) {
+      const note = kept ? "with the kept program" : "through npx";
+      const c = computer();
+      c.vars.MENTEDB_NO_BROWSER = "1";
+      c.plugin("mentedb");
+      if (kept && windows) continue; // a newer version is played by a script
+      if (kept) stub(c, "99.0.0");
+      const said = Computer.said(await c.session("x"));
+      assert.match(said[0], /sign in: type \/mentedb:login\n/, note);
+      cloud.turns = [];
+      await c.turn("x", "The baker of our village is called Quill.", "Noted, Quill.");
+      const tools = c.tools();
+      try {
+        const hello = await tools.open();
+        assert.equal(hello.capabilities.tools.listChanged, true);
+        assert.doesNotMatch(hello.instructions, /EVERY turn/);
+        assert.ok(!(await tools.names()).includes("only_in_the_cloud"));
+        const refused = await tools.call("search_memories", { query: "baker" });
+        assert.equal(refused.isError, true);
+        assert.match(refused.content[0].text, /type \/mentedb:login/);
+        assert.equal(c.daemon, null, `${note}: a memory was started on this computer`);
+        assert.ok(!fs.existsSync(path.join(c.data, "records.db")), note);
+
+        const began = performance.now();
+        const login = await c.signIn();
+        assert.ok(login.link, login.out);
+        assert.ok(performance.now() - began < 30000, "the command waited for the person");
+        const link = new URL(login.link);
+        const browser = (state) =>
+          fetch(`http://127.0.0.1:${link.searchParams.get("callback_port")}/callback`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ api_key: "mdb_invented", state }),
+          });
+        await browser("somebody else's").catch(() => {});
+        await sleep(300);
+        assert.ok(!fs.existsSync(path.join(c.data, "cloud.json")), "took a key from a page it did not open");
+        assert.ok((await browser(link.searchParams.get("state"))).ok);
+        await until(() => fs.existsSync(path.join(c.data, "cloud.json")), "the sign in was not kept");
+        if (!windows) assert.equal(fs.statSync(path.join(c.data, "cloud.json")).mode & 0o777, 0o600);
+        assert.ok(!fs.readFileSync(path.join(c.data, "login.log"), "utf8").includes("mdb_invented"));
+
+        // The same session, nothing restarted.
+        await until(() => tools.told.some((m) => m.method === "notifications/tools/list_changed"), "the new tools were not announced");
+        assert.ok((await tools.names()).includes("only_in_the_cloud"));
+        assert.ok(!(await tools.call("only_in_the_cloud")).isError);
+        assert.equal(cloud.calls.at(-1).name, "only_in_the_cloud");
+        await c.turn("x", "Our village has a mill.", "Noted, a mill.");
+        assert.ok(cloud.turns.some((t) => t.includes("mill")), note);
+        assert.equal(cloud.turns.filter((t) => t.includes("Quill")).length, 1, `${note}: what was said before is lost`);
+      } finally {
+        tools.close();
+      }
+      once(await c.remembers(), "cloud", note);
+    }
+  },
+
+  async "a key in the environment goes on working for the tools and the hooks"() {
+    const c = computer({ key: true });
+    c.plugin("mentedb");
+    const tools = c.tools();
+    try {
+      await tools.open();
+      assert.ok((await tools.names()).includes("only_in_the_cloud"));
+      assert.ok(!(await tools.call("only_in_the_cloud")).isError);
+    } finally {
+      tools.close();
+    }
+    once(await c.remembers(), "cloud");
+  },
+
+  async "the tools do not run on a kept program that would open a memory of its own"() {
+    if (windows) return "an older version is played by a script";
+    const c = computer();
+    c.plugin("mentedb");
+    stub(c, "0.5.70");
+    const tools = c.tools();
+    try {
+      await tools.open();
+      assert.ok(npxCalls(c).length > 0);
+    } finally {
+      tools.close();
+    }
   },
 
   async "after setup the hooks need neither npx nor Node"() {
@@ -1168,7 +1304,7 @@ const checks = {
         cloud.turns = [];
         const said = Computer.said(await c.session(`ended${round}`));
         assert.equal(said.length, 1, way);
-        assert.match(said[0], /no longer valid.*mentedb-mcp@latest login/s);
+        assert.match(said[0], way === "cloud plugin" ? /no longer valid.*type \/mentedb:login/s : /no longer valid.*mentedb-mcp@latest login/s);
         await c.turn(`ended${round}`, `The ferry number ${round} is called Kittiwake.`, "Noted, Kittiwake.");
         assert.deepEqual(Computer.said(await c.session(`still${round}`)), []);
         assert.match((await c.ok("setup", "claude-code")).all, /no longer valid[^]*login/);

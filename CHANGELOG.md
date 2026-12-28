@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.72](https://github.com/nambok/mentedb-mcp/compare/v0.5.71...v0.5.72) - 2026-12-28
+
+### Added
+
+- sign in with a code that works once, and end the key on logout ([#375](https://github.com/nambok/mentedb-mcp/pull/375))
+- the cloud plugin signs in with /mentedb:login ([#373](https://github.com/nambok/mentedb-mcp/pull/373))
+
+### Other
+
+- local plugin uses 0.5.71 ([#372](https://github.com/nambok/mentedb-mcp/pull/372))
+
 ## [0.5.71](https://github.com/nambok/mentedb-mcp/compare/v0.5.70...v0.5.71) - 2026-12-28
 
 ### Added

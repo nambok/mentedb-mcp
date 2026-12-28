@@ -171,7 +171,7 @@ By default the server exposes only the essential tools: 8 in cloud mode (after l
 | `store_memories` | Cloud mode only. Store several memories in one batch transaction (one lock and flush, near duplicate rejection). Accepts optional `agent_id` for scoped ownership. |
 | `search_memories` | Search by meaning and keyword, or get full content by memory UUID. Accepts `limit` (default 10, max 50) and `memory_type` filter. |
 | `get_project_history` | How a project went, from first to last: what was decided, tried, dropped and replaced, with dates. Takes the `project` and the `question`; about 13,000 characters at most, and what is closest to the question when there is more. With an unknown name it returns the known ones. |
-| `forget_memory` | Delete a memory by ID. Accepts optional `reason` for audit logging. |
+| `forget_memory` | Delete a memory by ID. With `keep_history` it is only retired: no longer recalled, and still in the history. Accepts optional `reason` for audit logging. |
 | `erase_memory`, `erase_session` | Erase one memory, or everything one session wrote, for good. In cloud mode they are part of the hosted endpoint below. |
 | `list_reminders` | What the user asked to be reminded of and is not done yet. With `closed`, also what is done, cancelled or expired. |
 | `update_reminder` | Mark a reminder `done`, `cancelled`, `moved` (with the new time or moment) or `waiting` again. |

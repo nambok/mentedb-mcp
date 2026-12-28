@@ -81,6 +81,10 @@ pub struct RelateMemoriesRequest {
 pub struct ForgetMemoryRequest {
     #[schemars(description = "UUID of the memory to delete")]
     pub id: String,
+    #[schemars(
+        description = "Retire it instead of deleting it: it is no longer recalled, and its history still shows it. For a memory that is out of date"
+    )]
+    pub keep_history: Option<bool>,
     #[schemars(description = "Optional reason for deletion")]
     pub reason: Option<String>,
 }

@@ -1,10 +1,10 @@
 {
-  "version": "0.5.73",
+  "version": "0.5.74",
   "integrity": {
-    "darwin-arm64": "sha512-YFrM2lsB4BlSEBZusRMGLFL3LNf+ERiF1xdI4/7J+kfJmsagud8uncDPeqwOLg/E1edwWFI/Vv5y99R7CoArUw==",
-    "darwin-x64": "sha512-ofpbKBJhu/+dM0RWLAjDcD8+dOVCN3Hlaw5VrSQKPq9NjJG5M0L23cvmw2I7/WYTllXTICnmwSCGRNiiyt2FHA==",
-    "linux-arm64": "sha512-RmDZOr6GF854xDFvRiydwp4v1MCqfzcE0QJc3DoGC+JV76Oa656AMkhF+KmXlFKH/pvyhAGXPPk2P0ZTdcMI3A==",
-    "linux-x64": "sha512-u/zJBNf1CFqzZcdZFc0KerGpt07gnMUApiTYSHzJgx/9NZ8yzFyie0nJc+hGHsJPD3VNcRfn/GQEsB0TPnakOA==",
-    "win32-x64": "sha512-hed5Y9v/vB5V//4U5VH3PXBe/+0I8uDwMRQhkc86XGchAf16arKy8sMKbXOxiVt1z1ZRLj9XcWolIoTX8M2iyQ=="
+    "darwin-arm64": "sha512-vkcctYyEeAvZmvUlCwrQ6bXJ283txuj08NFHpdf+DfbGjfH31RsyojgGmMBIxjq2GfxIJVx9rJ5DER0iKIeDHw==",
+    "darwin-x64": "sha512-1v6PoQYEYAKa8pldDYzk3hKwv2k9JlKudG8biSRYhIAm8tzU2x+Jk2UjC4ieHNrW0NfPAHNtFG9JI1O+z2G4mQ==",
+    "linux-arm64": "sha512-kbD3hPGq/HelsuOnfzIhVYsYiQAT7UUawbAE4cNu0lqFFCzsW72qEyNbOH2jHPJX7fdNUQUMQOu/AJ+ztsv5LQ==",
+    "linux-x64": "sha512-6J6B3vQqIazT09E6AYtjszM31tIhvJDWbqhABOkevFC4RYFztBDmduar0rcYvbmTAQ4ThUUqKM8/ZHYugScY5A==",
+    "win32-x64": "sha512-MQyjTTjhsbl90/NeMKs2YStbhwAtR57c+pQIFlR7CLr7Z0pBsnHHLEFXjzZ/ey9c3XIV6RN+GuxsF69+42IXUw=="
   }
 }

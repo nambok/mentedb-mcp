@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.73](https://github.com/nambok/mentedb-mcp/compare/v0.5.72...v0.5.73) - 2026-12-28
+
+### Added
+
+- erase memories for good, also by session and by person ([#377](https://github.com/nambok/mentedb-mcp/pull/377))
+
+### Other
+
+- local plugin uses 0.5.72 ([#376](https://github.com/nambok/mentedb-mcp/pull/376))
+
 ## [0.5.72](https://github.com/nambok/mentedb-mcp/compare/v0.5.71...v0.5.72) - 2026-12-28
 
 ### Added

@@ -240,9 +240,17 @@ async fn setup_cloud(id: ClientId, update: bool, only: Option<Vec<Folder>>) -> a
         println!("\nNothing was changed. To use your account instead: {NPX} use cloud");
         return Ok(());
     }
-    let account = Account::check().await;
+    let mut account = Account::check().await;
     account.print();
     println!();
+    // Somebody sits here, so signing in need not be a command of its own.
+    let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if person && matches!(account, Account::None | Account::Rejected) {
+        match crate::run_login().await {
+            Ok(()) => account = Account::check().await,
+            Err(e) => println!("  Not signed in: {e:#}\n"),
+        }
+    }
     if !clients::has_known_place(id, &home)
         && let Some(entry) = clients::manual_entry(id, &launch)
     {

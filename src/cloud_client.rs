@@ -42,6 +42,25 @@ impl CloudClient {
         }
     }
 
+    /// Every tool the cloud offers.
+    pub async fn list_tools(&self) -> Result<Vec<rmcp::model::Tool>, String> {
+        let ask = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let resp = self
+            .client
+            .post(format!("{}/mcp", self.api_url))
+            .bearer_auth(&self.token)
+            .header("x-mentedb-client", env!("CARGO_PKG_VERSION"))
+            // The client waits for the list before a session starts.
+            .timeout(std::time::Duration::from_secs(8))
+            .json(&ask)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.to_string())?;
+        let mut answer: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        serde_json::from_value(answer["result"]["tools"].take()).map_err(|e| e.to_string())
+    }
+
     /// Call a tool on the cloud API.
     pub async fn call_tool(
         &self,

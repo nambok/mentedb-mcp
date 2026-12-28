@@ -502,13 +502,27 @@ pub fn sign_in_works() {
     }
 }
 
+/// What to do to sign in, as the end of a sentence.
+pub fn how_to_sign_in() -> String {
+    // A plugin from before it had the command does not know it.
+    let has_command = started_by() == Some(Memory::Cloud)
+        && std::env::var_os("CLAUDE_PLUGIN_ROOT")
+            .is_some_and(|root| Path::new(&root).join("commands").join("login.md").exists());
+    if has_command {
+        "type /mentedb:login".to_string()
+    } else {
+        format!("{NPX} login")
+    }
+}
+
 /// What to say, once, when it no longer does.
 pub fn expired_line() -> Option<String> {
     first_to_say(&this_folder()?, "expired", None).then(|| {
         format!(
             "MenteDB: your sign in is no longer valid, so nothing is recalled. To sign in again: \
-             {NPX} login\n\
-             What you say meanwhile is kept on this computer and sent after that."
+             {}\n\
+             What you say meanwhile is kept on this computer and sent after that.",
+            how_to_sign_in()
         )
     })
 }
@@ -518,9 +532,10 @@ pub fn waiting_line() -> Option<String> {
     let dir = this_folder()?;
     first_to_say(&dir, "sign in", Some(DAY)).then(|| {
         format!(
-            "MenteDB is waiting for you to sign in: {NPX} login\n\
+            "MenteDB is waiting for you to sign in: {}\n\
              Until then nothing is recalled. What you say is kept on this computer and goes to \
-             your account once you have signed in."
+             your account once you have signed in.",
+            how_to_sign_in()
         )
     })
 }
@@ -532,8 +547,9 @@ pub fn kept_here_line() -> Option<String> {
         format!(
             "MenteDB: you are not signed in, so memories are kept on this computer, with the ones \
              that are already here.\n\
-             Use my account: {NPX} login\n\
-             Keep it like this: {NPX} use local"
+             Use my account: {}\n\
+             Keep it like this: {NPX} use local",
+            how_to_sign_in()
         )
     })
 }

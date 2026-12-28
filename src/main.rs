@@ -378,11 +378,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Check for cloud credentials — if present, use cloud mode (HTTP proxy, no local DB).
     // This allows multiple MCP server instances to run concurrently.
-    if !cli.local
-        && let Some((api_url, token)) = load_cloud_credentials()
-    {
-        tracing::info!("Cloud credentials found, starting in cloud mode (no local database)");
-        return cloud_server::run(api_url, token, cli.with_hooks).await;
+    // The cloud plugin asks for the account by name: before anybody has signed
+    // in it must not start a memory of its own on this computer.
+    let account_only = std::env::var_os("MENTEDB_ACCOUNT_ONLY").is_some_and(|v| v == "1");
+    if !cli.local && (account_only || load_cloud_credentials().is_some()) {
+        tracing::info!("Starting in cloud mode (no local database)");
+        return cloud_server::run(cli.with_hooks, account_only).await;
     }
 
     // No cloud credentials or --local flag: use the local database, through
@@ -495,7 +496,7 @@ Set `scope: 'always'` for critical rules that must be surfaced every turn regard
 Even if `process_turn` fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.
 "#;
 
-async fn run_login() -> anyhow::Result<()> {
+pub(crate) async fn run_login() -> anyhow::Result<()> {
     use std::net::TcpListener;
     use tokio::sync::oneshot;
 
@@ -598,7 +599,8 @@ async fn run_login() -> anyhow::Result<()> {
     let url = format!("{cloud_url}/auth/device?callback_port={port}&state={state_nonce}");
     println!("  Opening browser: {url}");
 
-    if open::that(&url).is_err() {
+    let no_browser = std::env::var_os("MENTEDB_NO_BROWSER").is_some_and(|v| v == "1");
+    if no_browser || open::that(&url).is_err() {
         println!("  Could not open browser automatically.");
         println!("  Please visit: {url}");
     }
@@ -615,21 +617,24 @@ async fn run_login() -> anyhow::Result<()> {
 
     // Whichever arrives first wins: the browser callback (same machine) or a
     // manually pasted connection code (SSH and remote sessions).
-    async fn read_pasted_code() -> Option<String> {
-        use tokio::io::AsyncBufReadExt;
-        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-        loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => {
-                    let code = line.trim().to_string();
-                    if !code.is_empty() {
-                        return Some(code);
-                    }
-                }
-                _ => return None,
+    // On a thread of its own: tokio waits for a read of its stdin to end, so the
+    // command would hang after the browser is done, until somebody hits Enter.
+    let (typed, pasted) = oneshot::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let person = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        let code = std::io::stdin()
+            .lines()
+            .map_while(Result::ok)
+            .map(|line| line.trim().to_string())
+            .find(|line| !line.is_empty());
+        if code.is_none() && !person {
+            // Started by a program, nobody can type here: the browser it is.
+            loop {
+                std::thread::park();
             }
         }
-    }
+        let _ = typed.send(code);
+    });
 
     let token = tokio::select! {
         cb = rx => {
@@ -639,8 +644,8 @@ async fn run_login() -> anyhow::Result<()> {
             }
             t
         }
-        pasted = read_pasted_code() => {
-            let Some(code) = pasted else {
+        pasted = pasted => {
+            let Some(code) = pasted.ok().flatten() else {
                 anyhow::bail!("Login cancelled");
             };
             // A pasted code is typed by hand; verify it against the API
@@ -686,7 +691,7 @@ async fn run_login() -> anyhow::Result<()> {
     println!("  Authenticated successfully!");
     println!("  Account: {target}");
     println!("  Credentials saved to: {}", config_path.display());
-    println!("\n  Your MCP server will now sync with MenteDB Cloud.");
+    println!("\n  Memory works from your next message on.");
 
     Ok(())
 }

@@ -4,6 +4,7 @@ mod consolidation;
 mod context;
 mod enrichment;
 mod facts;
+mod names;
 pub(crate) use cases::shown_whole;
 pub(crate) use facts::SKILL;
 mod graph;

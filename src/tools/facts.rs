@@ -106,6 +106,60 @@ pub struct Names {
     pub new: String,
 }
 
+impl From<mentedb::Renamed> for Names {
+    fn from(names: mentedb::Renamed) -> Self {
+        Self {
+            old: names.old,
+            new: names.new,
+        }
+    }
+}
+
+/// A new name that came up in the turns.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct NewName {
+    #[schemars(
+        description = "The earlier name, when it stands in the turn or in known. Leave out when it does not: never guess it. The answer then brings the memories to find it in"
+    )]
+    #[serde(default)]
+    pub old: Option<String>,
+    #[schemars(description = "What it is called now")]
+    pub new: String,
+    #[schemars(
+        description = "What kind of thing it is and whose, as somebody would have written it down long before the change, without either name"
+    )]
+    #[serde(default)]
+    pub what: Option<String>,
+    #[schemars(description = "Ids of the turns that show it, at least one")]
+    #[serde(default)]
+    pub source_turn_ids: Vec<String>,
+}
+
+impl FactInput {
+    /// The fact that something goes by another name now, less sure when nobody
+    /// `said` the earlier one.
+    pub(super) fn of_names(
+        names: mentedb::Renamed,
+        said: bool,
+        source_turn_ids: Vec<String>,
+    ) -> Self {
+        let is = if said { "is now" } else { "now seems to be" };
+        Self {
+            content: format!("{} {is} called {}", names.old, names.new),
+            memory_type: "semantic".into(),
+            tags: Vec::new(),
+            entities: Vec::new(),
+            source_turn_ids,
+            replaces_id: None,
+            said_by: None,
+            status: None,
+            renamed: Some(names.into()),
+            situations: Vec::new(),
+            remind: None,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FactInput {
     #[schemars(description = "One fact in one self-contained sentence or two, at most 2000 bytes")]
@@ -409,6 +463,11 @@ pub struct SaveFactsRequest {
     #[serde(default)]
     pub told_before: Vec<ToldBefore>,
     #[schemars(
+        description = "Things that go by another name now, also when that only came up in passing. Mostly none"
+    )]
+    #[serde(default)]
+    pub renamed: Vec<NewName>,
+    #[schemars(
         description = "What the turns say became of reminders that came with them as open_reminders"
     )]
     #[serde(default)]
@@ -507,7 +566,7 @@ pub(super) fn now_us() -> u64 {
         .as_micros() as u64
 }
 
-fn has_tag(node: &MemoryNode, tag: &str) -> bool {
+pub(super) fn has_tag(node: &MemoryNode, tag: &str) -> bool {
     node.tags.iter().any(|t| t == tag)
 }
 
@@ -1543,6 +1602,13 @@ impl MenteDbServer {
                 Err(e) => return error_result(&format!("lesson {i}: {e}. Nothing was saved.")),
             }
         }
+        let mut names = std::mem::take(&mut req.renamed);
+        for name in &mut names {
+            if name.source_turn_ids.is_empty() {
+                name.source_turn_ids = req.processed_turn_ids.clone();
+            }
+        }
+        let open_names = self.put_names(names, &mut req.facts);
         let _one = self.facts.saving.lock().await;
         // Left behind only if the disk was full or the like.
         self.finish_facts();
@@ -1608,6 +1674,10 @@ impl MenteDbServer {
         if !plan.missed.is_empty() {
             result["learned_moments_of"] =
                 json!(plan.missed.iter().map(|(id, _)| id).collect::<Vec<_>>());
+        }
+        let earlier_names = self.earlier_names(&open_names);
+        if !earlier_names.is_empty() {
+            result["earlier_names"] = json!(earlier_names);
         }
         if !unknown.is_empty() {
             result["unknown_turn_ids"] = json!(unknown);

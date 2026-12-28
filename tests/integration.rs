@@ -1117,7 +1117,7 @@ fn what_is_in_view_is_corrected_and_not_sent_again() {
     );
     assert!(out.contains("## Corrections"), "{out}");
     assert!(
-        out.contains("Deploys go out on Friday\\\" That no longer holds."),
+        out.contains("Deploys go out on Friday\\\" That memory was deleted."),
         "{out}"
     );
     assert!(out.contains("Renew the domain\\\" is done."), "{out}");

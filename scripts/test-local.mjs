@@ -641,6 +641,25 @@ async function steps() {
     const { results } = JSON.parse(found);
     assert.ok(!results.some((r) => r.content === "The billing service is written in Elixir."), found);
     assert.equal(results.find((r) => /now written in Rust/.test(r.content)).earlier.content, "The billing service is written in Elixir.");
+
+    // One change retires every memory it leaves untrue. What cannot be retired
+    // is skipped, and the rest is saved all the same.
+    const noted = (content, more = {}) => ({ content, memory_type: "semantic", source_turn_ids: [billing.id], ...more });
+    const halls = await a.call("save_facts", { facts: [noted("Hall one closes at five."), noted("Hall two closes at six."), noted("Hall three has a stage.")] });
+    const [one, two, three] = halls.facts.map((f) => f.id);
+    const idea = await a.call("save_facts", { facts: [noted("Closing every hall at nine was proposed.", { status: "suggested" })], outdated: [{ id: one, fact: 0 }] });
+    assert.ok(!idea.error && !idea.facts[0].also_replaced, JSON.stringify(idea));
+    const nine = {
+      facts: [noted("Lunch is at noon."), noted("Every hall closes at nine.")],
+      outdated: [{ id: one, fact: 1 }, { id: two, fact: 1 }, { id: two, fact: 0 }, { id: billing.id, fact: 1 }, { id: "nonsense", fact: 1 }, { id: three, fact: 7 }],
+    };
+    const closed = await a.call("save_facts", nine);
+    assert.deepEqual(closed.facts.map((f) => f.also_replaced), [undefined, [one, two]], JSON.stringify(closed));
+    assert.ok(!(await a.call("save_facts", nine)).error, "the same batch again is no error");
+    const current = JSON.parse(await search("When does the hall close?")).results.map((r) => r.content);
+    assert.ok(current.includes("Every hall closes at nine.") && !current.some((c) => /Hall (one|two)/.test(c)), String(current));
+    assert.match(await search("Which hall has a stage?"), /Hall three has a stage/);
+
     const asked = await hook("user-prompt", { session_id: "f9", prompt: "Who owns the billing service?" });
     assert.match(asked.out, /Dana owns the billing service/);
 

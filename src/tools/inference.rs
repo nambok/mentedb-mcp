@@ -195,7 +195,8 @@ impl MenteDbServer {
                     memory,
                     new_confidence,
                 } => {
-                    if let Some(mut mem) = existing.iter().find(|m| m.id == *memory).cloned() {
+                    // As it is now: it may just have been closed.
+                    if let Ok(mut mem) = db.get_memory(*memory) {
                         mem.confidence = *new_confidence;
                         let _ = db.store(mem);
                         applied += 1;
@@ -218,9 +219,17 @@ impl MenteDbServer {
                     superseded_by,
                     valid_until,
                 } => {
-                    if let Some(mut mem) = existing.iter().find(|m| m.id == *memory).cloned() {
-                        mem.valid_until = Some(*valid_until);
-                        let _ = db.store(mem);
+                    if db.invalidate_memory(*memory, *valid_until).is_ok() {
+                        let _ = db.relate(MemoryEdge {
+                            source: *superseded_by,
+                            target: *memory,
+                            edge_type: EdgeType::Supersedes,
+                            weight: 1.0,
+                            created_at: now,
+                            valid_from: Some(*valid_until),
+                            valid_until: None,
+                            label: None,
+                        });
                         applied += 1;
                     }
                     items.push(json!({

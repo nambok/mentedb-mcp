@@ -374,7 +374,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete ALL memories from the database permanently. Requires confirm='CONFIRM' as a safety check. Use when the user explicitly asks to reset, clear, or start fresh."
+        description = "Erase ALL memories for good, from the disk too. Requires confirm='CONFIRM' as a safety check. Use when the user explicitly asks to reset, clear, or start fresh."
     )]
     async fn forget_all(
         &self,
@@ -387,38 +387,45 @@ impl MenteDbServer {
         }
 
         let reason = req.reason.as_deref().unwrap_or("user requested reset");
-        tracing::warn!(reason = %reason, "forgetting ALL memories");
+        tracing::warn!(reason = %reason, "erasing ALL memories");
 
-        let db = &*self.db;
-        let all = recall_all_memories(db);
-        let total = all.len();
-        let mut forgotten = 0u64;
-        let mut errors = 0u64;
-
-        for mem in &all {
-            match db.forget(mem.memory.id) {
-                Ok(()) => forgotten += 1,
-                Err(e) => {
-                    tracing::error!(id = %mem.memory.id.0, error = %e, "forget_all: failed to delete");
-                    errors += 1;
-                }
-            }
-        }
-
-        tracing::info!(
-            forgotten = forgotten,
-            errors = errors,
-            "forget_all complete"
-        );
+        let db = Arc::clone(&self.db);
+        let done = tokio::task::spawn_blocking(move || erase_everything(&db))
+            .await
+            .map_err(|e| McpError::internal_error(format!("Reset failed: {e}"), None))?;
+        let (total, residual) = match done {
+            Ok(done) => done,
+            Err(e) => return error_result(&format!("Could not erase everything: {e}")),
+        };
         Ok(CallToolResult::success(vec![ContentBlock::text(
             json!({
                 "status": "reset_complete",
                 "total_found": total,
-                "forgotten": forgotten,
-                "errors": errors,
+                "forgotten": total.saturating_sub(self.db.memory_count()),
+                "residual_found": residual,
                 "reason": reason,
             })
             .to_string(),
         )]))
     }
+}
+
+/// Erase owner by owner until nothing is left. Gives how many memories there
+/// were, and whether a check of the files still found any of their bytes.
+fn erase_everything(db: &MenteDb) -> MenteResult<(usize, bool)> {
+    let total = db.memory_count();
+    let mut residual = false;
+    let users: std::collections::HashSet<UserId> = recall_all_memories(db)
+        .into_iter()
+        .map(|m| m.memory.user_id)
+        .collect();
+    for user in users {
+        let opts = EraseOptions {
+            max_cascade: usize::MAX,
+            ..EraseOptions::default()
+        };
+        let receipt = db.erase_owner(None, Some(user), opts)?;
+        residual |= receipt.verification.is_some_and(|v| v.residual_found);
+    }
+    Ok((total, residual))
 }

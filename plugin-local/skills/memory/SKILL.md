@@ -24,7 +24,9 @@ Use the tools only when the user asks for memory work:
   any more or wants it later, call `update_reminder`. Having brought it up is not
   having done it. "What did I want to do?": call `list_reminders`.
 - "Forget that": find it with `search_memories`, confirm which memory you mean
-  if more than one matches, then call `forget_memory` with its ID.
+  if more than one matches, then call `forget_memory` with its ID. Use
+  `erase_memory`, or `erase_session` for a whole conversation, only when the user
+  wants it gone for good.
 
 If a session start note says turns are waiting to be organized, start the
 `mentedb-local:organizer` agent once in the background, then carry on with the

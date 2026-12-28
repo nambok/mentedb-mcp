@@ -446,6 +446,71 @@ fn test_forget_all() {
     assert_eq!(result["status"], "reset_complete");
 }
 
+/// The files below `dir` that hold `text`.
+fn files_with(dir: &std::path::Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_with(&path, text));
+        } else if std::fs::read(&path)
+            .is_ok_and(|b| b.windows(text.len()).any(|w| w == text.as_bytes()))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn what_is_erased_is_gone_from_the_disk_too() {
+    let mut mcp = McpProcess::spawn("erase-tools");
+    mcp.initialize();
+    let dir = mcp.data_dir.clone();
+    let (ann, bob) = (
+        "00000000-0000-0000-0000-0000000000a1",
+        "00000000-0000-0000-0000-0000000000a2",
+    );
+    let store = |mcp: &mut McpProcess, text: &str, agent: &str| {
+        let args = json!({ "content": text, "memory_type": "semantic", "agent_id": agent });
+        answer(&mcp.call_tool("store_memory", args))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let door = store(&mut mcp, "The code of the side door is 7731 forever", ann);
+    store(&mut mcp, "The greenhouse is heated with wood pellets", ann);
+    store(&mut mcp, "The printer lives in the basement hallway", bob);
+
+    let one = answer(&mcp.call_tool("erase_memory", json!({ "id": door })));
+    assert_eq!(one["status"], "erased", "{one}");
+    assert_eq!(one["receipt"]["verification"]["residual_found"], false);
+    assert!(files_with(&dir, "side door is 7731").is_empty());
+
+    mcp.call_tool(
+        "process_turn",
+        json!({ "user_message": "My locker at the pool is number forty two", "turn_id": 1, "session_id": "pool" }),
+    );
+    let turn = answer(&mcp.call_tool("erase_session", json!({ "session_id": "pool" })));
+    assert!(
+        !turn["receipt"]["requested"].as_array().unwrap().is_empty(),
+        "{turn}"
+    );
+    assert!(files_with(&dir, "locker at the pool").is_empty());
+
+    // Everything of one owner, and nothing of the other.
+    let nobody = mcp.call_tool("gdpr_forget", json!({ "reason": "asked" }));
+    assert_eq!(nobody["result"]["isError"], true);
+    let all = answer(&mcp.call_tool("gdpr_forget", json!({ "subject": ann, "reason": "asked" })));
+    assert_eq!(all["receipt"]["requested"].as_array().unwrap().len(), 1);
+    assert!(files_with(&dir, "wood pellets").is_empty());
+    assert!(!files_with(&dir, "basement hallway").is_empty());
+
+    let reset = answer(&mcp.call_tool("forget_all", json!({ "confirm": "CONFIRM" })));
+    assert_eq!(reset["residual_found"], false, "{reset}");
+    assert!(files_with(&dir, "basement hallway").is_empty());
+}
+
 /// A tool's answer, which is JSON in a text block.
 fn answer(resp: &Value) -> Value {
     let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");

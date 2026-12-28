@@ -161,10 +161,33 @@ pub struct CompressMemoryRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GdprForgetRequest {
-    #[schemars(description = "Subject identifier (agent UUID) whose memories should be forgotten")]
-    pub subject: String,
-    #[schemars(description = "Reason for the GDPR forget request")]
+    #[schemars(description = "UUID of the user whose memories to erase")]
+    pub user_id: Option<String>,
+    #[schemars(
+        description = "UUID of the agent whose memories to erase. With user_id: only what that user has with this agent"
+    )]
+    #[serde(alias = "agent_id")]
+    pub subject: Option<String>,
+    #[schemars(description = "Why, for the log")]
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EraseMemoryRequest {
+    #[schemars(description = "The memory to erase")]
+    pub id: String,
+    #[schemars(description = "Also erase the memories this one was derived from. Default false")]
+    pub include_sources: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EraseSessionRequest {
+    #[schemars(description = "The session to erase")]
+    pub session_id: String,
+    #[schemars(
+        description = "Also erase memories outside the session that its memories were derived from. Default false"
+    )]
+    pub include_sources: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

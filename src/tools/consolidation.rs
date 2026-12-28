@@ -180,68 +180,75 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "DELETES every memory owned by one agent UUID at once, with no preview, and returns a report. Memories are removed from the database, but their bytes on disk are not overwritten. Call only on an explicit request."
+        description = "Permanently erase one memory when the user asks for it to be gone for good. Unlike forget_memory this also removes everything derived from it and overwrites its bytes on disk, and returns a receipt with hashes, never content. ancestors_kept names what it was made from, such as the conversation turn: set include_sources to erase that too."
+    )]
+    async fn erase_memory(
+        &self,
+        Parameters(req): Parameters<EraseMemoryRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = match parse_uuid(&req.id) {
+            Ok(id) => MemoryId(id),
+            Err(e) => return error_result(&e),
+        };
+        let opts = EraseOptions {
+            include_sources: req.include_sources.unwrap_or(false),
+            ..EraseOptions::default()
+        };
+        self.erasing(move |db| db.erase(id, opts)).await
+    }
+
+    #[rmcp::tool(
+        description = "Permanently erase everything one session wrote, when the user asks for a whole conversation to be gone for good: its memories, everything derived from them, and every copy of their bytes on disk, with one receipt."
+    )]
+    async fn erase_session(
+        &self,
+        Parameters(req): Parameters<EraseSessionRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let opts = EraseOptions {
+            include_sources: req.include_sources.unwrap_or(false),
+            ..EraseOptions::default()
+        };
+        self.erasing(move |db| db.erase_session(&req.session_id, opts))
+            .await
+    }
+
+    #[rmcp::tool(
+        description = "Permanently ERASES every memory of one user or agent at once, with no preview: replaced ones too, everything derived from them, and every copy of their bytes on disk. Returns a receipt. Call only on an explicit request."
     )]
     async fn gdpr_forget(
         &self,
         Parameters(req): Parameters<GdprForgetRequest>,
     ) -> Result<CallToolResult, McpError> {
-        let agent_id = match parse_uuid(&req.subject) {
-            Ok(id) => id,
-            Err(e) => return error_result(&format!("Invalid subject UUID: {e}")),
+        let id = |v: &Option<String>| v.as_deref().map(parse_uuid).transpose();
+        let (user, agent) = match (id(&req.user_id), id(&req.subject)) {
+            (Ok(user), Ok(agent)) => (user.map(UserId), agent.map(AgentId)),
+            (Err(e), _) | (_, Err(e)) => return error_result(&e),
         };
-
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64;
-
-        let db = &*self.db;
-        let all = recall_all_memories(db);
-        let memories: Vec<MemoryNode> = all.into_iter().map(|sm| sm.memory).collect();
-
-        let forget_request = ForgetRequest {
-            agent_id: Some(AgentId(agent_id)),
-            space_id: None,
-            memory_ids: Vec::new(),
-            reason: req.reason.clone(),
-            requested_at: now,
+        tracing::info!(reason = %req.reason, "erasing all memories of an owner");
+        let opts = EraseOptions {
+            max_cascade: usize::MAX,
+            ..EraseOptions::default()
         };
+        self.erasing(move |db| db.erase_owner(agent, user, opts))
+            .await
+    }
+}
 
-        let engine = ForgetEngine::new();
-        let result = engine.plan_forget(&forget_request, &memories, &[]);
-
-        // Execute the actual deletion for matching memories
-        let mut deleted_count = 0u64;
-        for m in &memories {
-            if m.agent_id == AgentId(agent_id) {
-                if let Err(e) = db.forget(m.id) {
-                    tracing::error!(id = %m.id, error = %e, "failed to forget memory during GDPR delete");
-                } else {
-                    deleted_count += 1;
-                }
-            }
+impl MenteDbServer {
+    /// Run an erase away from the threads that answer, and give its receipt.
+    async fn erasing<R: serde::Serialize + Send + 'static>(
+        &self,
+        erase: impl FnOnce(&MenteDb) -> MenteResult<R> + Send + 'static,
+    ) -> Result<CallToolResult, McpError> {
+        let db = Arc::clone(&self.db);
+        let done = tokio::task::spawn_blocking(move || erase(&db))
+            .await
+            .map_err(|e| McpError::internal_error(format!("Erase failed: {e}"), None))?;
+        match done {
+            Ok(receipt) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                json!({ "status": "erased", "receipt": receipt }).to_string(),
+            )])),
+            Err(e) => error_result(&format!("Could not erase: {e}")),
         }
-
-        tracing::info!(
-            subject = %agent_id,
-            reason = %req.reason,
-            deleted = deleted_count,
-            "GDPR forget executed"
-        );
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            json!({
-                "status": "complete",
-                "subject": agent_id.to_string(),
-                "reason": req.reason,
-                "planned_deletions": result.deleted_memories,
-                "actually_deleted": deleted_count,
-                "affected_edges": result.deleted_edges,
-                "affected_facts": result.deleted_facts,
-                "audit_log": result.audit_log_entry,
-            })
-            .to_string(),
-        )]))
     }
 }

@@ -778,7 +778,14 @@ fn an_earlier_name_nobody_said_is_looked_up() {
         json!(["The reporting service Ledgerline listens on port 7070"]),
         "{asked}"
     );
-    assert_eq!(asked["facts"], json!([]), "{asked}");
+    // The new name is kept in any case.
+    assert_eq!(asked["facts"][0]["status"], "saved", "{asked}");
+    let new_name = json!({ "query": "The reporting service is now called Copperfin", "limit": 3 });
+    let found = p.call_tool("search_memories", new_name).to_string();
+    assert!(
+        found.contains("The reporting service is now called Copperfin"),
+        "{found}"
+    );
 
     let names = json!({ "old": "Copperfin", "new": "Ledgerline", "source_turn_ids": [second] });
     let kept = answer(&p.call_tool("save_facts", json!({ "renamed": [names] })));

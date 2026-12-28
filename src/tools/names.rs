@@ -20,7 +20,7 @@ pub(super) fn mentions(text: &str, name: &str) -> bool {
 
 impl MenteDbServer {
     /// Saved facts closest to `text`, not turns and not reminders.
-    fn facts_near(&self, text: &str, most: usize) -> Vec<String> {
+    fn facts_near(&self, text: &str, most: usize) -> Vec<MemoryNode> {
         let vector = self.db.embed_text(text).ok().flatten().unwrap_or_default();
         if vector.is_empty() {
             return Vec::new();
@@ -35,7 +35,6 @@ impl MenteDbServer {
             .filter(|n| n.memory_type != MemoryType::Episodic && n.intention.is_none())
             .filter(|n| !HIDDEN_TAGS.iter().any(|t| has_tag(n, t)))
             .take(most)
-            .map(|n| n.content)
             .collect()
     }
 
@@ -47,14 +46,28 @@ impl MenteDbServer {
         })
     }
 
-    fn is_known(&self, name: &str) -> bool {
-        self.facts_near(name, 40).iter().any(|c| mentions(c, name))
+    /// Whether a fact from before these turns speaks of `name`.
+    fn is_known(&self, name: &str, turns: &[String]) -> bool {
+        let turns: Vec<MemoryId> = turns
+            .iter()
+            .filter_map(|id| parse_uuid(id.trim()).map(MemoryId).ok())
+            .collect();
+        let graph = self.db.graph();
+        let from_them = |fact: &MemoryNode| {
+            let sources = graph.graph().outgoing(fact.id);
+            sources
+                .iter()
+                .any(|(to, e)| e.edge_type == EdgeType::Derived && turns.contains(to))
+        };
+        self.facts_near(name, 40)
+            .iter()
+            .any(|fact| mentions(&fact.content, name) && !from_them(fact))
     }
 
-    /// Both names the right way round. The one that memories know already is
+    /// Both names the right way round. The one that memories knew before is
     /// the earlier one, whatever the model made of the sentence.
-    fn in_order(&self, names: Renamed) -> Renamed {
-        if self.is_known(&names.new) && !self.is_known(&names.old) {
+    fn in_order(&self, names: Renamed, turns: &[String]) -> Renamed {
+        if self.is_known(&names.new, turns) && !self.is_known(&names.old, turns) {
             return Renamed {
                 old: names.new,
                 new: names.old,
@@ -74,6 +87,10 @@ impl MenteDbServer {
         for name in given.into_iter().take(MOST) {
             let old = name.old.as_deref().map(str::trim).unwrap_or_default();
             if old.is_empty() {
+                // Worth knowing even if the earlier name is never found.
+                if !facts.iter().any(|f| mentions(&f.content, &name.new)) {
+                    facts.extend(FactInput::of_new_name(&name));
+                }
                 open.push(name);
                 continue;
             }
@@ -81,7 +98,8 @@ impl MenteDbServer {
                 old: old.to_string(),
                 new: name.new.clone(),
             };
-            let Some(names) = written.checked().map(|n| self.in_order(n)) else {
+            let checked = written.checked();
+            let Some(names) = checked.map(|n| self.in_order(n, &name.source_turn_ids)) else {
                 continue;
             };
             let tells = |f: &&mut FactInput| {
@@ -108,7 +126,7 @@ impl MenteDbServer {
             let mut memories: Vec<String> = Vec::new();
             for text in std::iter::once(what.to_string()).chain(said.take(1)) {
                 for fact in self.facts_near(&text, LOOKED_AT) {
-                    let fact: String = fact.chars().take(CHARS).collect();
+                    let fact: String = fact.content.chars().take(CHARS).collect();
                     if !mentions(&fact, &name.new) && !memories.contains(&fact) {
                         memories.push(fact);
                     }

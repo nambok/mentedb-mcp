@@ -1,6 +1,15 @@
 use super::*;
 use crate::remind::ProjectHistoryRequest;
 
+/// Close a memory that is out of date. One that is closed already stays as it is.
+fn retire(db: &MenteDb, id: MemoryId) -> mentedb::prelude::MenteResult<()> {
+    if db.get_memory(id)?.is_invalidated() {
+        return Ok(());
+    }
+    let now = u64::try_from(chrono::Utc::now().timestamp_micros()).unwrap_or(0);
+    db.invalidate_memory(id, now)
+}
+
 #[rmcp::tool_router(router = tool_router_memory, vis = "pub")]
 impl MenteDbServer {
     #[rmcp::tool(
@@ -343,7 +352,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete one memory by ID when the user asks to forget it. It does not come back from the conversation it was drawn from. If a fact only changed, store the new one instead."
+        description = "Delete one memory by ID when the user asks to forget it. It does not come back from the conversation it was drawn from. If a fact only changed, store the new one instead; if it is out of date with nothing in its place, set keep_history."
     )]
     async fn forget_memory(
         &self,
@@ -359,6 +368,14 @@ impl MenteDbServer {
         }
 
         let db = &*self.db;
+        if req.keep_history.unwrap_or(false) {
+            return match retire(db, MemoryId(id)) {
+                Ok(()) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                    json!({ "status": "retired", "id": id.to_string() }).to_string(),
+                )])),
+                Err(e) => error_result(&format!("Failed to retire memory: {e}")),
+            };
+        }
         match db.forget_as_asked(MemoryId(id)) {
             Ok(()) => {
                 tracing::info!(id = %id, "memory forgotten");

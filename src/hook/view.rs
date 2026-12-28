@@ -117,7 +117,9 @@ fn reminder_text(m: &Value) -> String {
 
 pub const REMINDERS: &str = "## Reminders\nThe user asked to be reminded of these, and they are \
     not done yet. If the moment has come, bring it up in your reply; if this is something else, \
-    leave it out. Once one is done or not wanted any more, say so with update_reminder.\n";
+    leave it out. One with another project's name in brackets belongs to that work: say so if \
+    you pass it on, and do not take it up here. Once one is done or not wanted any more, say so \
+    with update_reminder.\n";
 
 pub fn reminder_line(m: &Value) -> String {
     let id = string(m, "id").unwrap_or_default();
@@ -160,6 +162,8 @@ pub fn correction(c: &Value, list: &[Shown]) -> Option<(String, Vec<Shown>)> {
                 cut(&text, CORRECTION_CHARS)
             )
         }
+        // Deleted is not the same as no longer true.
+        (None, _) if c["change"] == "removed" => format!("{told} That memory was deleted."),
         (None, _) => format!("{told} That no longer holds."),
     };
     let line = super::item(&line);
@@ -238,6 +242,9 @@ mod tests {
         assert_eq!(now, [shown("a", "2", "Deploys go out daily")]);
         let gone = json!({ "id": "a", "change": "removed", "version": "removed", "now": null });
         let (line, _) = correction(&gone, &list).unwrap();
+        assert!(line.ends_with("That memory was deleted.\n"), "{line}");
+        let ended = json!({ "id": "a", "change": "ended", "version": "1-ended", "now": null });
+        let (line, _) = correction(&ended, &list).unwrap();
         assert!(line.ends_with("That no longer holds.\n"), "{line}");
         // Nothing the assistant was told: nothing to correct.
         assert!(correction(&gone, &[]).is_none());

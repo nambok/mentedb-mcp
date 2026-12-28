@@ -317,6 +317,27 @@ fn test_store_and_forget_memory() {
 }
 
 #[test]
+fn a_retired_memory_is_kept_and_no_longer_found() {
+    let mut proc = McpProcess::spawn("retire");
+    proc.initialize();
+    let note = "The spare keys are at the front desk";
+    let stored = proc.tool_result_text(
+        "store_memory",
+        json!({ "content": note, "memory_type": "semantic" }),
+    );
+    let id = stored["id"].as_str().unwrap();
+    let find = json!({ "query": note });
+    let found = proc.tool_result_text("search_memories", find.clone());
+    assert!(found.to_string().contains(note), "{found}");
+    let retired = proc.tool_result_text("forget_memory", json!({ "id": id, "keep_history": true }));
+    assert_eq!(retired["status"], "retired");
+    let found = proc.tool_result_text("search_memories", find);
+    assert!(!found.to_string().contains(note), "{found}");
+    let kept = proc.tool_result_text("recall_memory", json!({ "id": id }));
+    assert!(kept.to_string().contains(note), "{kept}");
+}
+
+#[test]
 fn test_search_with_type_filter() {
     let mut proc = McpProcess::spawn("type_filter");
     proc.initialize();

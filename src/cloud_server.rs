@@ -130,6 +130,10 @@ pub struct SearchMemoriesRequest {
 pub struct ForgetMemoryRequest {
     #[schemars(description = "UUID of the memory to delete")]
     pub id: String,
+    #[schemars(
+        description = "Retire it instead of deleting it: it is no longer recalled, and its history still shows it. For a memory that is out of date"
+    )]
+    pub keep_history: Option<bool>,
     #[schemars(description = "Optional reason for deletion")]
     pub reason: Option<String>,
 }
@@ -288,7 +292,7 @@ impl CloudMenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete one memory by UUID when the user says to forget it. If a fact only changed, store the new one instead."
+        description = "Delete one memory by UUID when the user says to forget it. If a fact only changed, store the new one instead; if it is out of date with nothing in its place, set keep_history."
     )]
     async fn forget_memory(
         &self,

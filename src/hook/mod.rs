@@ -848,10 +848,11 @@ async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow:
             }
             if no_account {
                 text = prepend(
-                    "MenteDB: the user has not signed in, so nothing can be recalled and what is \
-                     said waits on this computer. To sign in they run `npx mentedb-mcp@latest \
-                     login`."
-                        .to_string(),
+                    format!(
+                        "MenteDB: the user has not signed in, so nothing can be recalled and what \
+                         is said waits on this computer. For them to sign in: {}.",
+                        crate::claude_code::how_to_sign_in()
+                    ),
                     text,
                 );
             }

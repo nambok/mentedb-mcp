@@ -137,20 +137,41 @@ pub struct ForgetMemoryRequest {
 /// Cloud-backed MCP server that proxies all tool calls to the MenteDB cloud API.
 /// No local database is opened — multiple instances can run concurrently.
 pub struct CloudMenteDbServer {
-    client: CloudClient,
+    /// The account in use, looked up at every call: somebody may sign in, or
+    /// change accounts, while the session is open.
+    account: std::sync::Mutex<Option<Account>>,
+    /// Offer every tool the cloud has, not only those written down here.
+    all_tools: bool,
     pub tool_router: ToolRouter<Self>,
 }
 
+/// Where an account is and its key, with the client that uses them.
+type Account = ((String, String), std::sync::Arc<CloudClient>);
+
 impl CloudMenteDbServer {
-    pub fn new(client: CloudClient, with_hooks: bool) -> Self {
+    pub fn new(with_hooks: bool, all_tools: bool) -> Self {
         let mut tool_router = Self::tool_router();
         if with_hooks {
             tool_router.remove_route("process_turn");
         }
         Self {
-            client,
+            account: std::sync::Mutex::new(None),
+            all_tools,
             tool_router,
         }
+    }
+
+    fn client(&self) -> Option<std::sync::Arc<CloudClient>> {
+        let now = crate::load_cloud_credentials()?;
+        let mut account = self.account.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((known, client)) = account.as_ref()
+            && *known == now
+        {
+            return Some(client.clone());
+        }
+        let client = std::sync::Arc::new(CloudClient::new(now.0.clone(), now.1.clone()));
+        *account = Some((now, client.clone()));
+        Some(client)
     }
 
     async fn proxy_tool(
@@ -163,7 +184,14 @@ impl CloudMenteDbServer {
         if matches!(name, "process_turn" | "store_memory" | "update_reminder") {
             args["local_time"] = crate::remind::local_time().into();
         }
-        match self.client.call_tool(name, args).await {
+        let Some(client) = self.client() else {
+            return error_result(&format!(
+                "Nobody is signed in to MenteDB yet. The user can sign in now: {}. Memory works \
+                 right after that, in this session too.",
+                crate::claude_code::how_to_sign_in()
+            ));
+        };
+        match client.call_tool(name, args).await {
             Ok(resp) => {
                 let text = resp
                     .content
@@ -321,12 +349,17 @@ impl ServerHandler for CloudMenteDbServer {
              USE THE CONTEXT: process_turn returns summaries with IDs. Reference them. Call search_memories(id) for full text.\n\
              If pain_warnings are returned, WARN the user. If contradictions > 0, flag it.\n\
              RESILIENCE: Even if process_turn fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.";
-        let instructions = if self.tool_router.has_route("process_turn") {
+        // With the plugin, its hooks or its skill say who saves the turns.
+        let instructions = if self.tool_router.has_route("process_turn") && !self.all_tools {
             instructions.to_string()
         } else {
             crate::instructions_with_hooks(instructions)
         };
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+        let can = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .build();
+        InitializeResult::new(can)
             .with_server_info(Implementation::new(
                 "mentedb-mcp",
                 env!("CARGO_PKG_VERSION"),
@@ -339,6 +372,19 @@ impl ServerHandler for CloudMenteDbServer {
         _request: Option<PaginatedRequestParams>,
         _cx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        if self.all_tools
+            && let Some(client) = self.client()
+        {
+            match client.list_tools().await {
+                Ok(mut tools) => {
+                    if !self.tool_router.has_route("process_turn") {
+                        tools.retain(|t| t.name != "process_turn");
+                    }
+                    return Ok(ListToolsResult::with_all_items(tools));
+                }
+                Err(e) => tracing::warn!(error = %e, "could not get the list of tools"),
+            }
+        }
         Ok(ListToolsResult::with_all_items(self.tool_router.list_all()))
     }
 
@@ -347,21 +393,44 @@ impl ServerHandler for CloudMenteDbServer {
         request: CallToolRequestParams,
         cx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // One the cloud has and this program does not know.
+        if self.all_tools
+            && request.name != "process_turn"
+            && !self.tool_router.has_route(&request.name)
+        {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return self
+                .proxy_tool(&request.name, args)
+                .await
+                .map(CallToolResponse::from);
+        }
         let context = ToolCallContext::new(self, request, cx);
         self.tool_router.call(context).await
     }
 }
 
 /// Start the cloud-mode MCP server on stdio transport.
-pub async fn run(api_url: String, token: String, with_hooks: bool) -> anyhow::Result<()> {
-    let client = CloudClient::new(api_url, token);
-    let server = CloudMenteDbServer::new(client, with_hooks);
+pub async fn run(with_hooks: bool, all_tools: bool) -> anyhow::Result<()> {
+    let server = CloudMenteDbServer::new(with_hooks, all_tools);
 
     tracing::info!("Starting cloud MCP server on stdio transport (no local database)");
 
     let service = server.serve(stdio()).await.inspect_err(|e| {
         tracing::error!("Server error: {:?}", e);
     })?;
+
+    if crate::load_cloud_credentials().is_none() {
+        // The session is open and somebody signs in: the tools can be listed.
+        let peer = service.peer().clone();
+        tokio::spawn(async move {
+            while crate::load_cloud_credentials().is_none() {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            if let Err(e) = peer.notify_tool_list_changed().await {
+                tracing::warn!(error = %e, "could not say that the tools changed");
+            }
+        });
+    }
 
     let _ = service.waiting().await;
 

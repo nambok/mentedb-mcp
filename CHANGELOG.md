@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.68](https://github.com/nambok/mentedb-mcp/compare/v0.5.67...v0.5.68) - 2026-12-28
+
+### Added
+
+- a new name that comes up in passing is joined to the earlier one ([#361](https://github.com/nambok/mentedb-mcp/pull/361))
+
+### Other
+
+- local plugin uses 0.5.67 ([#360](https://github.com/nambok/mentedb-mcp/pull/360))
+
 ## [0.5.67](https://github.com/nambok/mentedb-mcp/compare/v0.5.66...v0.5.67) - 2026-12-27
 
 ### Fixed

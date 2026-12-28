@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.75](https://github.com/nambok/mentedb-mcp/compare/v0.5.74...v0.5.75) - 2026-12-28
+
+### Added
+
+- retire a memory without deleting it ([#385](https://github.com/nambok/mentedb-mcp/pull/385))
+
+### Other
+
+- local plugin uses 0.5.74 ([#384](https://github.com/nambok/mentedb-mcp/pull/384))
+
 ## [0.5.74](https://github.com/nambok/mentedb-mcp/compare/v0.5.73...v0.5.74) - 2026-12-28
 
 ### Added

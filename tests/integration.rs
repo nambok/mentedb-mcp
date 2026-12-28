@@ -733,6 +733,65 @@ fn a_fact_is_found_by_the_new_name_of_what_it_is_about() {
     );
 }
 
+/// Nobody said the earlier name: the memories to find it in come back, and
+/// both names are joined once it is known, whichever way round they came.
+#[test]
+fn an_earlier_name_nobody_said_is_looked_up() {
+    let mut p = McpProcess::spawn("earlier_name");
+    p.initialize();
+    let turn = |p: &mut McpProcess, text: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({
+                "user_message": text, "assistant_response": "Noted.", "turn_id": 1,
+                "session_id": "a",
+            }),
+        );
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        got["turns"][0]["id"].clone()
+    };
+    let first = turn(
+        &mut p,
+        "Our reporting service Ledgerline listens on port 7070.",
+    );
+    p.call_tool(
+        "save_facts",
+        json!({ "processed_turn_ids": [first], "facts": [
+            { "content": "The reporting service Ledgerline listens on port 7070",
+              "memory_type": "semantic", "source_turn_ids": [first] },
+        ]}),
+    );
+    let second = turn(
+        &mut p,
+        "The reporting service has its Copperfin sign up at last.",
+    );
+    let what = json!({ "new": "Copperfin", "what": "the reporting service" });
+    let asked = answer(&p.call_tool(
+        "save_facts",
+        json!({ "processed_turn_ids": [second], "renamed": [what] }),
+    ));
+    let wanted = &asked["earlier_names"][0];
+    assert_eq!(wanted["new"], "Copperfin", "{asked}");
+    assert_eq!(wanted["source_turn_ids"], json!([second]), "{asked}");
+    assert_eq!(
+        wanted["memories"],
+        json!(["The reporting service Ledgerline listens on port 7070"]),
+        "{asked}"
+    );
+    assert_eq!(asked["facts"], json!([]), "{asked}");
+
+    let names = json!({ "old": "Copperfin", "new": "Ledgerline", "source_turn_ids": [second] });
+    let kept = answer(&p.call_tool("save_facts", json!({ "renamed": [names] })));
+    assert!(kept.get("earlier_names").is_none(), "{kept}");
+    let search = json!({ "query": "Copperfin", "limit": 5 });
+    let found = p.call_tool("search_memories", search).to_string();
+    assert!(
+        found.contains("Ledgerline now seems to be called Copperfin"),
+        "{found}"
+    );
+    assert!(found.contains("listens on port 7070"), "{found}");
+}
+
 /// Older conversations in which the same kind of commands were run come along,
 /// and what they have in common is saved as one lesson.
 #[test]

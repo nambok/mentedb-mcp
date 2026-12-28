@@ -23,15 +23,16 @@ pub use types::*;
 
 use std::sync::Arc;
 
-use mentedb::{MenteDb, StoreOutcome};
+use mentedb::{EraseOptions, MenteDb, StoreOutcome};
 use mentedb_cognitive::trajectory::DecisionState;
 use mentedb_cognitive::{CognitiveLlmService, PainSignal, TrajectoryNode};
-use mentedb_consolidation::{ArchivalDecision, ForgetEngine, ForgetRequest};
+use mentedb_consolidation::ArchivalDecision;
 use mentedb_context::{AssemblyConfig, ContextAssembler, DeltaTracker, OutputFormat, ScoredMemory};
 use mentedb_core::edge::EdgeType;
+use mentedb_core::error::MenteResult;
 use mentedb_core::memory::{AttributeValue, MemoryType};
 use mentedb_core::provenance::{Provenance, SourceKind, Speaker, Status};
-use mentedb_core::types::{AgentId, MemoryId};
+use mentedb_core::types::{AgentId, MemoryId, UserId};
 use mentedb_core::{MemoryEdge, MemoryNode};
 use mentedb_embedding::CandleEmbeddingProvider;
 use mentedb_embedding::HashEmbeddingProvider;
@@ -112,12 +113,14 @@ pub(crate) const HIDDEN_TAGS: [&str; 5] = [
 ];
 
 /// The tools a session gets unless it asks for all of them.
-pub(crate) const ESSENTIAL_TOOLS: [&str; 9] = [
+pub(crate) const ESSENTIAL_TOOLS: [&str; 11] = [
     "process_turn",
     "store_memory",
     "search_memories",
     "get_project_history",
     "forget_memory",
+    "erase_memory",
+    "erase_session",
     "list_reminders",
     "update_reminder",
     "get_unprocessed_turns",
@@ -427,7 +430,7 @@ pub(crate) fn add_history(db: &MenteDb, node: &MemoryNode, item: &mut serde_json
 
 /// Retrieve all memories from the database using direct page_map access.
 ///
-/// Use only when every memory is needed (consolidation, decay, archival, GDPR).
+/// Use only when every memory is needed (consolidation, decay, archival).
 /// For similarity-based retrieval, prefer `recall_similar` / `recall_hybrid_at`.
 pub(crate) fn recall_all_memories(db: &MenteDb) -> Vec<ScoredMemory> {
     db.memory_ids()

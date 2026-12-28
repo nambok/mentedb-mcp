@@ -1771,9 +1771,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68ac53e03be93153b0676ed3c4ee9c58821b45b2297da43b47c4e4680423e7eb"
+checksum = "49cb2836185e6f1a1a09856ce85ed1a3f1db0937e7a0e866a2bb82c7fb9d09d7"
 dependencies = [
  "crc32fast",
  "memchr",
@@ -1798,9 +1798,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-cognitive"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db00c37dafdee56cb79db9b43e208184a627532a4c38c68771d06ae4c350c991"
+checksum = "561ca8e4866ab895af584d371cc71a285448ac0f9e335444cdb829a57409d90d"
 dependencies = [
  "ahash",
  "mentedb-core",
@@ -1814,9 +1814,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-consolidation"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "365c1302e72d110f5a992c354729f778aef0fb09a8c9ac790a93dc50b071d6f2"
+checksum = "6388df57ef54b7176656cfa37ba4baf4f3976649302eed6521dc35dc3c2b9edb"
 dependencies = [
  "ahash",
  "mentedb-core",
@@ -1826,9 +1826,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-context"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc98b43a71724f0ba8acc0f1bdc2927b45c988fa5a114c3e13fe4c4ca71fe99b"
+checksum = "8c424c0a00c58bfee7fee56daee1fa00379fba6164ee888e09244925fdb7add0"
 dependencies = [
  "ahash",
  "mentedb-core",
@@ -1839,9 +1839,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-core"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4612bd097b6f3b45aadcdf44e7dd5175164b569d3f69b5a75e5a33ed9bd7b067"
+checksum = "b75c6c8c27929f559ad7dca248885497cb3d4148787853a6d2ae83a77ad2e21d"
 dependencies = [
  "parking_lot 0.13.0",
  "serde",
@@ -1853,9 +1853,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-embedding"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c642da50ab1f3d7f514d3c36a9197501b57d36c14cfbb7f8c2d362806723bd1"
+checksum = "c0c5889733f2b21bf342b5157f68a7c415848ccaa39b2a227dfdc1c04ccc3591"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -1872,9 +1872,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-extraction"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84953faa07f2bc9891b5680e86e83eb85b26d830af32bc9f10984f330133a01c"
+checksum = "5ba5e3cd8e8f1046178a154fac99eaf7f0c9cc25a1cd91dced88f00e08e95435"
 dependencies = [
  "mentedb-cognitive",
  "mentedb-core",
@@ -1890,9 +1890,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-graph"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1de25282332f99102b9de6145d40b445f07f53f44650dc6a7349bc714185f4e"
+checksum = "5d25c0f79ae0862123762755e9fa9a1aee68e3d0f8e52eda7277a989117f410a"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1906,9 +1906,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-index"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b763d1b2b1c4c5b3b1b788a53cba25e91ccb384b52c8268a294007c6ad25cb4"
+checksum = "c93c83bc831c39a0074b2d40fa18561fc6fd9370d73b600ff7fdca6d024fc3de"
 dependencies = [
  "ahash",
  "bincode",
@@ -1964,9 +1964,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-query"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fff20ede8bff7089db3419b1b212c24f405c62d61fcfd8972818dfa70e7ab15"
+checksum = "e117afb45b04113838c27ef345a105ec4f21d13e8918a2a70ccfc18289e94dfe"
 dependencies = [
  "mentedb-core",
  "serde",
@@ -1976,9 +1976,9 @@ dependencies = [
 
 [[package]]
 name = "mentedb-storage"
-version = "0.55.2"
+version = "0.55.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9049a843435a64c96638d96c7555f6e23628ed863db895322db7d7f7e676a32f"
+checksum = "7f674538217273bd974030dd43e461353921cdaeaa9893e55de95400d19fc241"
 dependencies = [
  "ahash",
  "bytes",

@@ -28,7 +28,7 @@ impl ServerHandler for MenteDbServer {
              1. process_turn: Call on EVERY turn. Pass user_message + assistant_response (can be empty). Returns past context, stores the turn, reports contradictions.\n\
              2. store_memory: Save important facts (preferences, decisions, corrections). Add type + tags. Use scope: 'always' for critical rules that must be surfaced every turn (e.g. 'never do X').\n\
              3. search_memories: Look up what you know. Pass a query OR a memory UUID for full content. Use proactively when the user mentions a project or topic.\n\
-             4. forget_memory: Delete a memory when the user asks to forget.\n\
+             4. forget_memory: Delete a memory when the user asks to forget. erase_memory or erase_session when it must be gone for good, also from the disk.\n\
              5. list_reminders, update_reminder: What the user wants to be reminded of, saved with store_memory and remind. Mark one done once the thing itself is done, not when you brought it up.\n\
              6. get_project_history: How a project went from first to last, with what was dropped and why.\n\
              7. get_unprocessed_turns and save_facts: only when asked to organize memories. Read a batch of stored turns, save the lasting facts in them.\n\
@@ -167,7 +167,9 @@ impl MenteDbServer {
                 json!({ "name": "apply_decay", "description": "Time-based salience decay" }),
                 json!({ "name": "compress_memory", "description": "Extract key sentences from a memory" }),
                 json!({ "name": "evaluate_archival", "description": "Categorize memories for keep/archive/delete" }),
-                json!({ "name": "gdpr_forget", "description": "GDPR-compliant deletion with audit" }),
+                json!({ "name": "erase_memory", "description": "Erase a memory for good, with a receipt" }),
+                json!({ "name": "erase_session", "description": "Erase what a session wrote for good" }),
+                json!({ "name": "gdpr_forget", "description": "Erase everything of a user or agent for good" }),
                 json!({ "name": "record_pain", "description": "Record negative experiences for avoidance" }),
                 json!({ "name": "detect_phantoms", "description": "Find knowledge gaps in content" }),
                 json!({ "name": "resolve_phantom", "description": "Mark a knowledge gap as resolved" }),

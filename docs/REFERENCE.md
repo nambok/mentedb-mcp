@@ -30,7 +30,7 @@ After upgrading, instructions auto-update on server startup. To manually review 
 mentedb-mcp update copilot
 ```
 
-The `update` command shows you the exact instructions that will be written and asks for confirmation. If you've customized the MenteDB block, it warns you and creates a `.bak` backup. Your own instructions outside the MenteDB block are always preserved.
+The `update` command writes the instructions right away. If you've customized the MenteDB block, it first keeps a copy of the file that ends in `.mentedb-backup`. Your own instructions outside the MenteDB block are always preserved.
 
 ## Install from source
 
@@ -162,7 +162,7 @@ The `alwaysAllow` list lets memory tools run without approval prompts.
 
 ## Tools
 
-By default the server exposes only the essential tools: 8 in cloud mode (after login), 9 in local mode, where `store_memories` is not available.
+By default the server exposes only the essential tools: 8 in cloud mode (after login), 11 in local mode, where `store_memories` is not available.
 
 | Tool | Description |
 |------|-------------|
@@ -172,13 +172,14 @@ By default the server exposes only the essential tools: 8 in cloud mode (after l
 | `search_memories` | Search by meaning and keyword, or get full content by memory UUID. Accepts `limit` (default 10, max 50) and `memory_type` filter. |
 | `get_project_history` | How a project went, from first to last: what was decided, tried, dropped and replaced, with dates. Takes the `project` and the `question`; about 13,000 characters at most, and what is closest to the question when there is more. With an unknown name it returns the known ones. |
 | `forget_memory` | Delete a memory by ID. Accepts optional `reason` for audit logging. |
+| `erase_memory`, `erase_session` | Erase one memory, or everything one session wrote, for good. In cloud mode they are part of the hosted endpoint below. |
 | `list_reminders` | What the user asked to be reminded of and is not done yet. With `closed`, also what is done, cancelled or expired. |
 | `update_reminder` | Mark a reminder `done`, `cancelled`, `moved` (with the new time or moment) or `waiting` again. |
 | `get_unprocessed_turns`, `save_facts` | Local mode only. Hand out stored turns and save the facts and reminders found in them. Once a day, when there is something new, also the facts your profile is written from. |
 
 The hosted endpoint `https://api.mentedb.com/mcp` (used by the Claude plugin and custom connectors) exposes 19 tools: the eight above plus `list_memories`, `get_recent_activity`, `get_session_context`, `get_injection_context`, `get_action_rules`, `ingest_agent_file`, `get_ingest_status`, `record_injection_outcome`, `store_memory_multimodal`, `erase_memory`, and `erase_session`.
 
-`forget_memory` removes a memory from recall. `erase_memory` and `erase_session` remove it for good, along with everything derived from it, and return a receipt.
+`forget_memory` removes a memory from recall. `erase_memory` and `erase_session` remove it for good, along with everything derived from it, overwrite its bytes on disk, and return a receipt. The receipt has hashes, never the content. In local mode they cover the memory database. What your coding tool keeps of a conversation, such as its transcript, is not part of it.
 
 ### Reminders
 
@@ -259,11 +260,11 @@ export MENTEDB_LLM_PROVIDER=ollama
 
 In cloud mode the server does its own version and needs no configuration: it extracts facts from each turn, checks them against stored ones, merges near duplicates every few hours, and rebuilds your profile once a day.
 
-Without an LLM provider, local mode still stores and recalls every turn. A fact stored again with a changed value replaces the old one, but facts that conflict in different words are not matched.
+Without an LLM provider, local mode still stores and recalls every turn. A fact stored again with a changed value stays beside the old one, and the newer one comes first. Store it with `memory_type: "correction"`, or let the local plugin organize your turns, and the old one is closed.
 
 ### Ranking
 
-Both modes search by vector and keyword together and blend in how recently a memory was used. Local mode uses the engine defaults, which fuse the two lists by rank. MenteDB Cloud fuses by normalized score, so a clearly stronger match stays ahead.
+Both modes search by vector and keyword together and blend in how recently a memory was used. They fuse the two by score, so a clearly stronger match stays ahead.
 
 ### Memory Types
 
@@ -299,7 +300,7 @@ Even if `process_turn` fails or errors on a turn, always call it again on the ne
 
 ### Local mode: full tools (`--full-tools`)
 
-In local mode (`--local`), you can expose all 36 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `gdpr_forget`, `compress_memory` and `forget_all`.
+In local mode (`--local`), you can expose all 38 tools with `--full-tools` for advanced memory operations including graph traversal, consolidation and cognitive systems. Some of them delete or rewrite memories at once: `evaluate_archival`, `compress_memory`, `gdpr_forget`, which erases everything of one user (`user_id`) or agent (`subject`) for good, and `forget_all`, which erases everything.
 
 ## Configuration
 
@@ -315,7 +316,7 @@ Options:
   --llm-provider <PROVIDER>   LLM provider for local extraction: openai, anthropic, ollama, mock [default: mock]
   --llm-api-key <KEY>         API key for the LLM provider (overrides env var)
   --llm-model <MODEL>         Model name override for the LLM provider
-  --full-tools                Expose all 36 tools (local mode only, default: 9 essential tools)
+  --full-tools                Expose all 38 tools (local mode only, default: 11 essential tools)
   -h, --help                  Print help
 ```
 
@@ -339,4 +340,4 @@ The server writes logs to both stderr and a rolling file at `~/.mentedb/mentedb-
 
 **Cloud mode (after login):** The server runs as a lightweight HTTP proxy on stdio transport. Memory operations are forwarded to MenteDB Cloud, which runs the MenteDB engine on ECS Fargate with per-user data directories on encrypted EFS, embeddings via Cohere embed-english-v3 (1024 dimensions) on AWS Bedrock, and server-side LLM extraction. There is no local database. Credentials, logs, and turns that could not be sent yet are kept under `~/.mentedb/`.
 
-**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 36 tools including knowledge graph, consolidation, and cognitive systems.
+**Local mode (`--local`):** The server uses the full MenteDB engine with its embedded storage engine, local Candle embeddings (all-MiniLM-L6-v2, 384 dimensions), and optional LLM extraction. This mode supports all 38 tools including knowledge graph, consolidation, and cognitive systems.

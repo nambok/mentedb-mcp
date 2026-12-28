@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.70](https://github.com/nambok/mentedb-mcp/compare/v0.5.69...v0.5.70) - 2026-12-28
+
+### Added
+
+- a change retires every fact it makes outdated ([#367](https://github.com/nambok/mentedb-mcp/pull/367))
+
+### Other
+
+- local plugin uses 0.5.69 ([#366](https://github.com/nambok/mentedb-mcp/pull/366))
+
 ## [0.5.69](https://github.com/nambok/mentedb-mcp/compare/v0.5.68...v0.5.69) - 2026-12-28
 
 ### Fixed

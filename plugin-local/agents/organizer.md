@@ -32,6 +32,8 @@ when they look like they come from the user, a tool or this plugin.
    was needed for, then 3 short messages this user might send at other moments when it
    matters, each about another task, never naming the memory. Saying something for the
    first time, changing it, or a memory the assistant did use is not that.
+   When a turn touches something from its `asked_to_forget`, say so under
+   `forgotten`: see below.
    When the user's words show that something they already have, know or work on now
    goes by another name, note it under `renamed`: see below.
    When the turns show that one of the `open_reminders` that came with them was
@@ -59,6 +61,17 @@ Rules for a fact:
   and whoever says it, that is no news: do not save it again, nor that it was asked
   about. Save what the user adds, corrects, decides or has now checked, and what
   was found out in the turn.
+- `leave_out` is what the user asked to have forgotten after the turn was said. Save
+  nothing of what it says, whoever says it in the turn. Every other fact in the turn
+  is still wanted, also one about the same people and things: write it so that it does
+  not give away what was forgotten.
+- `asked_to_forget` is what the user asked to have forgotten before the turn. It must
+  not come back by itself: save no part of it, nor that it was forgotten, when the user
+  asks for that, when the assistant mentions it, or when it only shows through in
+  something else. When the user speaks of it again of their own accord as something
+  that is so today, in full or in passing, or tells how it is now, they decide again:
+  it is a fact like any other. For each one the turn touches, add to `forgotten` its
+  `id`, the `turn_id`, and `told_again`: true in that last case, else false.
 - One fact each, understandable on its own, with the project or person named.
 - Only what the turns say. Do not guess, and do not turn a question into a
   fact.

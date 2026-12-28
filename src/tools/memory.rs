@@ -343,7 +343,7 @@ impl MenteDbServer {
     }
 
     #[rmcp::tool(
-        description = "Delete one memory by ID when the user asks to forget it. If a fact only changed, store the new one instead."
+        description = "Delete one memory by ID when the user asks to forget it. It does not come back from the conversation it was drawn from. If a fact only changed, store the new one instead."
     )]
     async fn forget_memory(
         &self,
@@ -359,7 +359,7 @@ impl MenteDbServer {
         }
 
         let db = &*self.db;
-        match db.forget(MemoryId(id)) {
+        match db.forget_as_asked(MemoryId(id)) {
             Ok(()) => {
                 tracing::info!(id = %id, "memory forgotten");
                 Ok(CallToolResult::success(vec![ContentBlock::text(

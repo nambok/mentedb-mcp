@@ -1336,3 +1336,78 @@ fn sync_carries_reminders_and_origin_and_tries_again_what_was_refused() {
     );
     assert_eq!(refused["result"]["isError"], true, "{refused}");
 }
+
+#[test]
+fn what_was_forgotten_does_not_come_back_by_itself() {
+    let mut p = McpProcess::spawn("stays_forgotten");
+    p.initialize();
+    let turn = |p: &mut McpProcess, id: u64, user: &str, assistant: &str| {
+        p.call_tool(
+            "process_turn",
+            json!({ "user_message": user, "assistant_response": assistant, "turn_id": id,
+                "session_id": "a" }),
+        );
+    };
+    let waiting = |p: &mut McpProcess| {
+        let got = answer(&p.call_tool("get_unprocessed_turns", json!({})));
+        got["turns"].as_array().unwrap().clone()
+    };
+    let save = |p: &mut McpProcess, facts: Value, turns: &[Value], touched: Value| {
+        let ids: Vec<Value> = turns.iter().map(|t| t["id"].clone()).collect();
+        let sent = json!({ "facts": facts, "processed_turn_ids": ids, "forgotten": touched });
+        answer(&p.call_tool("save_facts", sent))
+    };
+    let found = |p: &mut McpProcess, text: &str| {
+        let ask = json!({ "query": "three bantams", "limit": 20 });
+        p.call_tool("search_memories", ask)
+            .to_string()
+            .contains(text)
+    };
+
+    turn(
+        &mut p,
+        1,
+        "We keep three bantams in the orchard.",
+        "Lovely.",
+    );
+    let told = waiting(&mut p);
+    let fact = json!([{ "content": "The user keeps three bantams", "memory_type": "semantic",
+        "source_turn_ids": [told[0]["id"]] }]);
+    let saved = save(&mut p, fact, &told, json!([]));
+    assert!(found(&mut p, "bantams in the orchard"));
+    let id = saved["facts"][0]["id"].clone();
+    p.call_tool("forget_memory", json!({ "id": id }));
+    assert!(!found(&mut p, "bantams"));
+
+    // The assistant brings it up: the turn says what to leave out, and is not
+    // recalled once that is noted.
+    turn(
+        &mut p,
+        2,
+        "Any herb for the shade?",
+        "Mint, your three bantams leave it alone.",
+    );
+    let echo = waiting(&mut p);
+    let note = echo[0]["asked_to_forget"][0].clone();
+    assert_eq!(note["text"], "The user keeps three bantams", "{echo:?}");
+    let touch = |t: &Value, again: bool| json!([{ "id": note["id"], "turn_id": t["id"], "told_again": again }]);
+    save(&mut p, json!([]), &echo, touch(&echo[0], false));
+    assert!(!found(&mut p, "bantams leave it alone"));
+
+    // Told again, it is like any other fact.
+    turn(
+        &mut p,
+        3,
+        "The three bantams are laying again.",
+        "Good news.",
+    );
+    let again = waiting(&mut p);
+    assert!(again[0]["asked_to_forget"][0].is_object(), "{again:?}");
+    save(&mut p, json!([]), &again, touch(&again[0], true));
+    turn(&mut p, 4, "The bantams need more grit.", "Noted.");
+    let later = waiting(&mut p);
+    assert!(
+        later.iter().all(|t| t["asked_to_forget"].is_null()),
+        "{later:?}"
+    );
+}

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.71](https://github.com/nambok/mentedb-mcp/compare/v0.5.70...v0.5.71) - 2026-12-28
+
+### Added
+
+- sign in while a session is open ([#370](https://github.com/nambok/mentedb-mcp/pull/370))
+
+### Other
+
+- local plugin uses 0.5.70 ([#369](https://github.com/nambok/mentedb-mcp/pull/369))
+
 ## [0.5.70](https://github.com/nambok/mentedb-mcp/compare/v0.5.69...v0.5.70) - 2026-12-28
 
 ### Added

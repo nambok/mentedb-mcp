@@ -271,7 +271,7 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(feature = "local")]
         Some(Commands::Stop) => return local::stop(&data_dir).await,
         Some(Commands::Login) => return run_login().await,
-        Some(Commands::Logout) => return run_logout(),
+        Some(Commands::Logout) => return run_logout().await,
         Some(Commands::Accounts { command }) => return run_accounts(command).await,
         Some(Commands::Status) => {
             #[cfg(feature = "local")]
@@ -496,9 +496,63 @@ Set `scope: 'always'` for critical rules that must be surfaced every turn regard
 Even if `process_turn` fails or errors on a turn, ALWAYS call it again on the next turn. Never skip because of a prior failure.
 "#;
 
+/// The secret of one sign in, and its hash for the link (PKCE, S256).
+fn sign_in_proof() -> (String, String) {
+    use base64::Engine;
+    use sha2::Digest;
+    let part = || uuid::Uuid::new_v4().simple().to_string();
+    let verifier = part() + &part();
+    let hash = sha2::Sha256::digest(verifier.as_bytes());
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
+    (verifier, challenge)
+}
+
+/// The key for what the browser handed over: a code that works once, and only
+/// together with the secret this program kept.
+async fn key_for(api_url: &str, given: String, verifier: &str) -> anyhow::Result<String> {
+    // A key itself, from a key page or a server that has no codes yet.
+    if given.starts_with("mdb_") {
+        return Ok(given);
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("{api_url}/auth/device/redeem"))
+        .json(&serde_json::json!({ "code": given, "code_verifier": verifier }))
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("MenteDB could not be reached. Run login again."))?;
+    if !resp.status().is_success() {
+        anyhow::bail!(
+            "The code was not accepted. It works once and for 10 minutes. Run login again."
+        );
+    }
+    let body: serde_json::Value = resp.json().await?;
+    match body["api_key"].as_str() {
+        Some(key) if !key.is_empty() => Ok(key.to_string()),
+        _ => anyhow::bail!("The sign in returned no key. Run login again."),
+    }
+}
+
+/// A key must not travel in the clear. This computer itself is fine.
+fn travels_safely(url: &str) -> bool {
+    match reqwest::Url::parse(url) {
+        Ok(u) if u.scheme() == "https" => true,
+        Ok(u) => matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        Err(_) => false,
+    }
+}
+
 pub(crate) async fn run_login() -> anyhow::Result<()> {
     use std::net::TcpListener;
     use tokio::sync::oneshot;
+
+    let api_url =
+        std::env::var("MENTEDB_API_URL").unwrap_or_else(|_| "https://api.mentedb.com".to_string());
+    if !travels_safely(&api_url) {
+        anyhow::bail!(
+            "MENTEDB_API_URL must start with https://, so that nobody can read your key."
+        );
+    }
 
     println!("\nAuthenticating with MenteDB Cloud...\n");
 
@@ -516,6 +570,7 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
     // plant its own credentials.
     let state_nonce = uuid::Uuid::new_v4().to_string();
     let expected_state = state_nonce.clone();
+    let (verifier, challenge) = sign_in_proof();
 
     let cloud_url = std::env::var("MENTEDB_CLOUD_URL")
         .unwrap_or_else(|_| "https://app.mentedb.com".to_string());
@@ -535,8 +590,9 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
                 let origin = origin_for_post.clone();
                 let expected_state = expected_state.clone();
                 async move {
-                    let api_key = body
-                        .get("api_key")
+                    let given = body
+                        .get("code")
+                        .or_else(|| body.get("api_key"))
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string();
@@ -544,7 +600,7 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
 
                     if state == expected_state {
                         if let Some(sender) = tx.lock().await.take() {
-                            let _ = sender.send(api_key);
+                            let _ = sender.send(given);
                         }
                     } else {
                         eprintln!("  [warn] callback with wrong state nonce rejected");
@@ -596,7 +652,9 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
     });
 
     // Open browser
-    let url = format!("{cloud_url}/auth/device?callback_port={port}&state={state_nonce}");
+    let url = format!(
+        "{cloud_url}/auth/device?callback_port={port}&state={state_nonce}&code_challenge={challenge}"
+    );
     println!("  Opening browser: {url}");
 
     let no_browser = std::env::var_os("MENTEDB_NO_BROWSER").is_some_and(|v| v == "1");
@@ -604,9 +662,6 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
         println!("  Could not open browser automatically.");
         println!("  Please visit: {url}");
     }
-
-    let api_url =
-        std::env::var("MENTEDB_API_URL").unwrap_or_else(|_| "https://api.mentedb.com".to_string());
 
     println!("\n  Waiting for authorization...");
     println!("  Approve in the browser and this finishes on its own.");
@@ -642,7 +697,7 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
             if t.is_empty() {
                 anyhow::bail!("Received empty token");
             }
-            t
+            key_for(&api_url, t, &verifier).await?
         }
         pasted = pasted => {
             let Some(code) = pasted.ok().flatten() else {
@@ -651,6 +706,7 @@ pub(crate) async fn run_login() -> anyhow::Result<()> {
             // A pasted code is typed by hand; verify it against the API
             // before persisting so typos fail loudly here.
             print!("  Verifying code... ");
+            let code = key_for(&api_url, code, &verifier).await?;
             let client = reqwest::Client::new();
             let ok = client
                 .get(format!("{api_url}/api/usage"))
@@ -734,7 +790,7 @@ async fn run_accounts(cmd: AccountsCommand) -> anyhow::Result<()> {
         } => run_accounts_add(&dir, &name, key, cloud_url).await,
         AccountsCommand::List => run_accounts_list(&dir),
         AccountsCommand::Use { name } => run_accounts_use(&dir, &name),
-        AccountsCommand::Remove { name } => run_accounts_remove(&dir, &name),
+        AccountsCommand::Remove { name } => run_accounts_remove(&dir, &name).await,
     }
 }
 
@@ -836,13 +892,13 @@ fn run_accounts_use(dir: &std::path::Path, name: &str) -> anyhow::Result<()> {
 }
 
 /// Remove an account. Clears the active pointer if it named the removed one.
-fn run_accounts_remove(dir: &std::path::Path, name: &str) -> anyhow::Result<()> {
+async fn run_accounts_remove(dir: &std::path::Path, name: &str) -> anyhow::Result<()> {
     let mut config = config::load_accounts(dir)?;
-    if config.accounts.remove(name).is_none() {
+    let Some(account) = config.accounts.remove(name) else {
         anyhow::bail!(
             "No account named '{name}'. Run `mentedb-mcp accounts list` to see configured accounts."
         );
-    }
+    };
     let was_active = config.active_account.as_deref() == Some(name);
     if was_active {
         config.active_account = None;
@@ -851,6 +907,13 @@ fn run_accounts_remove(dir: &std::path::Path, name: &str) -> anyhow::Result<()> 
     write_secret_file(&config::credentials_path(dir), &config.to_json_string()?)?;
 
     println!("  Removed account '{name}'.");
+    if !config
+        .accounts
+        .values()
+        .any(|a| a.api_key == account.api_key)
+    {
+        say_key_end(end_key(&account).await);
+    }
     if was_active {
         if let Some(next) = config.active_name() {
             // A single remaining account is resolved implicitly; make that
@@ -865,16 +928,63 @@ fn run_accounts_remove(dir: &std::path::Path, name: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-fn run_logout() -> anyhow::Result<()> {
-    let home = home_dir().unwrap_or_else(|| "~".to_string());
-    let mentedb_dir = std::path::PathBuf::from(&home).join(".mentedb");
-    let config_path = mentedb_dir.join("cloud.json");
+/// What became of a key at the service when this computer let go of it.
+enum KeyEnd {
+    Ended,
+    /// Somebody made it by hand, so other programs may use it.
+    Kept,
+    Unknown,
+}
 
-    if config_path.exists() {
-        std::fs::remove_file(&config_path)?;
-        println!("  Logged out. Cloud credentials removed.");
-    } else {
+/// End a key at the service, so that a copy of it is worth nothing.
+async fn end_key(account: &config::Account) -> KeyEnd {
+    let api_url = std::env::var("MENTEDB_API_URL")
+        .ok()
+        .or_else(|| account.cloud_url.clone())
+        .unwrap_or_else(|| "https://api.mentedb.com".to_string());
+    let answer = reqwest::Client::new()
+        .post(format!("{api_url}/auth/device/end"))
+        .bearer_auth(&account.api_key)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+    match answer {
+        // Not known there any more: revoked or ended before.
+        Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => KeyEnd::Ended,
+        Ok(r) if r.status().is_success() => match r.json::<serde_json::Value>().await {
+            Ok(v) if v["ended"] == true => KeyEnd::Ended,
+            Ok(v) if v["ended"] == false => KeyEnd::Kept,
+            _ => KeyEnd::Unknown,
+        },
+        _ => KeyEnd::Unknown,
+    }
+}
+
+const KEYS_PAGE: &str = "https://app.mentedb.com/sessions";
+
+fn say_key_end(end: KeyEnd) {
+    match end {
+        KeyEnd::Ended => println!("  Its key no longer works."),
+        KeyEnd::Kept => println!("  You made its key yourself, so it still works: {KEYS_PAGE}"),
+        KeyEnd::Unknown => println!("  MenteDB did not answer. Revoke the key at {KEYS_PAGE}"),
+    }
+}
+
+async fn run_logout() -> anyhow::Result<()> {
+    let dir = mentedb_dir().unwrap_or_else(|| std::path::PathBuf::from("~/.mentedb"));
+    let config_path = dir.join("cloud.json");
+    if !config_path.exists() {
         println!("  Not logged in (no credentials found).");
+        return Ok(());
+    }
+    let accounts = config::load_accounts(&dir).unwrap_or_default().accounts;
+    std::fs::remove_file(&config_path)?;
+    println!("  Logged out. Cloud credentials removed.");
+    for (name, account) in &accounts {
+        if accounts.len() > 1 {
+            println!("  {name}:");
+        }
+        say_key_end(end_key(account).await);
     }
     Ok(())
 }
@@ -1419,5 +1529,41 @@ mod tests {
             sync_report(dir.path()),
             SyncReport::FailingSince("2026-07-22T11:00:00.000000Z".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+
+    #[test]
+    fn the_link_carries_the_hash_of_a_fresh_secret() {
+        use sha2::Digest;
+        let (verifier, challenge) = sign_in_proof();
+        assert_eq!((verifier.len(), challenge.len()), (64, 43));
+        assert_ne!(verifier, sign_in_proof().0);
+        use base64::Engine;
+        let back = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(challenge)
+            .unwrap();
+        assert_eq!(back, sha2::Sha256::digest(verifier).to_vec());
+    }
+
+    #[test]
+    fn a_key_never_travels_in_the_clear() {
+        for ok in [
+            "https://api.mentedb.com",
+            "http://127.0.0.1:80",
+            "http://localhost:9",
+        ] {
+            assert!(travels_safely(ok), "{ok}");
+        }
+        for no in [
+            "http://api.mentedb.com",
+            "http://127.0.0.1.example.com",
+            "nonsense",
+        ] {
+            assert!(!travels_safely(no), "{no}");
+        }
     }
 }

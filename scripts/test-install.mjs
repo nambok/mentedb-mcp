@@ -11,6 +11,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -45,7 +46,17 @@ const server = http.createServer((req, res) => {
     const answer = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
     const call = body ? JSON.parse(body) : {};
     cloud.calls.push({ url: req.url, name: call.name, body });
+    if (req.url === "/auth/device/redeem") {
+      const proof = createHash("sha256").update(call.code_verifier).digest("base64url");
+      const ok = call.code === "one-time-code" && proof === cloud.challenge;
+      cloud.challenge = null;
+      return ok ? answer(200, { api_key: "mdb_invented" }) : answer(400, {});
+    }
     if (!cloud.valid || req.headers.authorization !== "Bearer mdb_invented") return answer(401, {});
+    if (req.url === "/auth/device/end") {
+      cloud.valid = !cloud.endsKeys;
+      return answer(200, { ended: cloud.endsKeys });
+    }
     if (req.url === "/api/me") return answer(200, { email: "someone@example.com", plan: "free" });
     if (req.url === "/mcp") {
       assert.equal(call.method, "tools/list");
@@ -978,11 +989,14 @@ const checks = {
         assert.ok(login.link, login.out);
         assert.ok(performance.now() - began < 30000, "the command waited for the person");
         const link = new URL(login.link);
+        cloud.challenge = link.searchParams.get("code_challenge");
+        assert.equal(cloud.challenge?.length, 43);
         const browser = (state) =>
           fetch(`http://127.0.0.1:${link.searchParams.get("callback_port")}/callback`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ api_key: "mdb_invented", state }),
+            // The service hands over a code. Before 0.8.166 it was the key.
+            body: JSON.stringify({ ...(kept ? { api_key: "mdb_invented" } : { code: "one-time-code" }), state }),
           });
         await browser("somebody else's").catch(() => {});
         await sleep(300);
@@ -1004,6 +1018,27 @@ const checks = {
         tools.close();
       }
       once(await c.remembers(), "cloud", note);
+    }
+  },
+
+  async "signing out ends the key at the service, except one a person made"() {
+    try {
+      for (const [what, said, there] of [
+        [{ endsKeys: true }, /no longer works/, 1],
+        [{ endsKeys: false }, /made its key yourself/, 1],
+        [{ down: true }, /Revoke the key at/, 0],
+      ]) {
+        const c = computer({ login: true });
+        Object.assign(cloud, { valid: true, down: false }, what);
+        cloud.calls.length = 0;
+        const r = await c.cli("logout");
+        assert.equal(r.code, 0, r.all);
+        assert.match(r.all, said);
+        assert.ok(!fs.existsSync(path.join(c.data, "cloud.json")));
+        assert.equal(cloud.calls.filter((x) => x.url === "/auth/device/end").length, there);
+      }
+    } finally {
+      Object.assign(cloud, { valid: true, down: false });
     }
   },
 

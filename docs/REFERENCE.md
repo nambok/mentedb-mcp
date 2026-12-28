@@ -89,7 +89,9 @@ claude mcp add --scope user mentedb -- <path to mentedb-mcp> --local --with-hook
 npx mentedb-mcp@latest login
 ```
 
-This opens your browser to authorize the CLI. Once authenticated, credentials are saved to `~/.mentedb/cloud.json` and the MCP server connects to MenteDB Cloud on subsequent runs.
+This opens your browser. When you approve there, the program gets a key of its own and keeps it in `~/.mentedb/cloud.json`, which only your user can read.
+
+The key never passes through the browser: the page hands over a code that works once, within 10 minutes, and only for the program that opened it. The key can recall and save memories. It cannot delete all of them, change your settings or make other keys, and it ends when nobody uses it for 90 days.
 
 To check your connection:
 
@@ -97,13 +99,13 @@ To check your connection:
 npx mentedb-mcp@latest status
 ```
 
-To revoke access:
+To sign out, which also ends the key:
 
 ```bash
 npx mentedb-mcp@latest logout
 ```
 
-You can also revoke sessions from the web dashboard at [app.mentedb.com](https://app.mentedb.com).
+If a key got out, or a computer is lost, revoke it under [API keys](https://app.mentedb.com/sessions). The list shows when and from which address each key was last used, and **Revoke all** ends every one of them. An open session notices at its next call.
 
 ## Manual Configuration
 

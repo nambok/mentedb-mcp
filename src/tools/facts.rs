@@ -144,8 +144,26 @@ impl FactInput {
         source_turn_ids: Vec<String>,
     ) -> Self {
         let is = if said { "is now" } else { "now seems to be" };
+        let content = format!("{} {is} called {}", names.old, names.new);
         Self {
-            content: format!("{} {is} called {}", names.old, names.new),
+            renamed: Some(names.into()),
+            ..Self::plain(content, source_turn_ids)
+        }
+    }
+
+    /// What is known of a new name whose earlier one is not: what it is for.
+    pub(super) fn of_new_name(name: &NewName) -> Option<Self> {
+        let what = name.what.as_deref()?.trim();
+        let mut letters = what.chars();
+        let first = letters.next()?.to_uppercase();
+        let content = format!("{first}{} is now called {}", letters.as_str(), name.new);
+        (content.len() <= MAX_FACT_BYTES)
+            .then(|| Self::plain(content, name.source_turn_ids.clone()))
+    }
+
+    fn plain(content: String, source_turn_ids: Vec<String>) -> Self {
+        Self {
+            content,
             memory_type: "semantic".into(),
             tags: Vec::new(),
             entities: Vec::new(),
@@ -153,7 +171,7 @@ impl FactInput {
             replaces_id: None,
             said_by: None,
             status: None,
-            renamed: Some(names.into()),
+            renamed: None,
             situations: Vec::new(),
             remind: None,
         }

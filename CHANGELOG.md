@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.74](https://github.com/nambok/mentedb-mcp/compare/v0.5.73...v0.5.74) - 2026-12-28
+
+### Added
+
+- what was forgotten does not come back by itself ([#382](https://github.com/nambok/mentedb-mcp/pull/382))
+
+### Other
+
+- local plugin uses 0.5.73 ([#381](https://github.com/nambok/mentedb-mcp/pull/381))
+
 ## [0.5.73](https://github.com/nambok/mentedb-mcp/compare/v0.5.72...v0.5.73) - 2026-12-28
 
 ### Added

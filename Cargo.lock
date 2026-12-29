@@ -1929,7 +1929,7 @@ version = "0.5.78"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "hyper",

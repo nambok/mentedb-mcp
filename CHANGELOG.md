@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.77](https://github.com/nambok/mentedb-mcp/compare/v0.5.76...v0.5.77) - 2026-12-29
+
+### Fixed
+
+- two searches for one message share the room of one ([#390](https://github.com/nambok/mentedb-mcp/pull/390))
+
 ## [0.5.76](https://github.com/nambok/mentedb-mcp/compare/v0.5.75...v0.5.76) - 2026-12-29
 
 ### Added

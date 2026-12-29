@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.76](https://github.com/nambok/mentedb-mcp/compare/v0.5.75...v0.5.76) - 2026-12-29
+
+### Added
+
+- turn memory off in one session ([#388](https://github.com/nambok/mentedb-mcp/pull/388))
+
 ## [0.5.75](https://github.com/nambok/mentedb-mcp/compare/v0.5.74...v0.5.75) - 2026-12-28
 
 ### Added

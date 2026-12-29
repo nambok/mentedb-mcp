@@ -197,25 +197,59 @@ fn strip_system_blocks(prompt: &str) -> String {
 }
 
 /// What two searches for one prompt found, each memory and each correction
-/// once, the first search's before the second's.
-fn both(mut first: serde_json::Value, second: serde_json::Value) -> serde_json::Value {
-    for key in ["memories", "corrections", "pain"] {
-        let Some(more) = second[key].as_array() else {
-            continue;
+/// once. What was picked for being close to the words shares the room of one
+/// search, the best of each in turn, the first search's before the second's:
+/// asking twice is to find better ones, not more. What has to arrive, such as
+/// a pinned memory or a reminder that is due, always does and leads.
+fn both(first: serde_json::Value, second: serde_json::Value) -> serde_json::Value {
+    let list = |of: &serde_json::Value, key: &str| -> Vec<serde_json::Value> {
+        of[key].as_array().cloned().unwrap_or_default()
+    };
+    let add = |all: &mut Vec<serde_json::Value>, item: serde_json::Value| {
+        let known = all.iter().any(|seen| match item.get("id") {
+            Some(id) => seen.get("id") == Some(id),
+            None => *seen == item,
+        });
+        if !known {
+            all.push(item);
+        }
+    };
+    const PICKED: [&str; 2] = ["mode_rule", "relevant"];
+    let mut memories = Vec::new();
+    let (one, two) = (list(&first, "memories"), list(&second, "memories"));
+    for m in one.iter().chain(&two) {
+        if !PICKED.contains(&m["reason"].as_str().unwrap_or_default()) {
+            add(&mut memories, m.clone());
+        }
+    }
+    for why in PICKED {
+        let of = |found: &[serde_json::Value]| -> Vec<serde_json::Value> {
+            let picked = found.iter().filter(|m| m["reason"] == why);
+            picked.cloned().collect()
         };
-        let mut all = first[key].as_array().cloned().unwrap_or_default();
-        for item in more {
-            let known = |seen: &serde_json::Value| match item.get("id") {
-                Some(id) => seen.get("id") == Some(id),
-                None => seen == item,
-            };
-            if !all.iter().any(known) {
-                all.push(item.clone());
+        let (one, two) = (of(&one), of(&two));
+        let room = one.len().max(two.len());
+        let mut picked = Vec::new();
+        for at in 0..room {
+            for m in [one.get(at), two.get(at)].into_iter().flatten() {
+                add(&mut picked, m.clone());
             }
         }
-        first[key] = all.into();
+        picked.truncate(room);
+        for m in picked {
+            add(&mut memories, m);
+        }
     }
-    first
+    let mut found = first;
+    for key in ["corrections", "pain"] {
+        let mut all = Vec::new();
+        for item in list(&found, key).into_iter().chain(list(&second, key)) {
+            add(&mut all, item);
+        }
+        found[key] = all.into();
+    }
+    found["memories"] = memories.into();
+    found
 }
 
 fn state_path(data_dir: &Path, session_id: &str) -> PathBuf {
@@ -2058,6 +2092,29 @@ mod tests {
         );
         assert_eq!(found["corrections"], json!([{ "id": "z" }]));
         assert_eq!(found["pain"], json!([{ "why": 1 }]));
+    }
+
+    #[test]
+    fn two_searches_share_the_room_of_one() {
+        let m = |id: &str, why: &str| json!({ "id": id, "reason": why });
+        let alone = json!({ "memories": [
+            m("rule1", "mode_rule"), m("a", "relevant"), m("b", "relevant"), m("c", "relevant"),
+        ] });
+        let blended = json!({ "memories": [
+            m("pin", "pinned"), m("rule2", "mode_rule"), m("due", "due"),
+            m("b", "relevant"), m("d", "relevant"),
+        ] });
+        let ids = |found: serde_json::Value| -> Vec<String> {
+            let all = found["memories"].as_array().unwrap().iter();
+            all.map(|m| m["id"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(
+            ids(both(alone.clone(), blended.clone())),
+            ["pin", "due", "rule1", "a", "b", "d"]
+        );
+        // One that found nothing leaves the room to the other.
+        let none = json!({ "memories": [] });
+        assert_eq!(ids(both(none, alone)), ["rule1", "a", "b", "c"]);
     }
 
     #[test]

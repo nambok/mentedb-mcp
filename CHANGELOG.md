@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.78](https://github.com/nambok/mentedb-mcp/compare/v0.5.77...v0.5.78) - 2026-12-29
+
+### Fixed
+
+- off also stops the memory tools without the plugin ([#394](https://github.com/nambok/mentedb-mcp/pull/394))
+
 ## [0.5.77](https://github.com/nambok/mentedb-mcp/compare/v0.5.76...v0.5.77) - 2026-12-29
 
 ### Fixed

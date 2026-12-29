@@ -55,7 +55,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|mcp__.*mentedb.*",
         "hooks": [
           {
             "type": "command",

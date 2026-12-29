@@ -77,6 +77,12 @@ With hooks, memory needs no tools. To let Claude also search, save or forget mem
 claude mcp add --scope user mentedb -- <path to mentedb-mcp> --local --with-hooks
 ```
 
+### Turn memory off in one session
+
+Type `/mentedb:off`, or `mentedb off` as the whole message. With the local plugin the command is `/mentedb-local:off`. In that session nothing is recalled, nothing new is saved and Claude cannot use the memory tools. `/mentedb:on` turns it back on. The message is answered on your computer and never reaches the model. Other sessions keep their memory, and so does the next one you start, also after `/clear`.
+
+What was recalled before stays in the conversation until you start a new one.
+
 ### Several installs in Claude Code
 
 - A plugin next to the hooks of an earlier `setup` for the same memory: the plugin takes those hooks out at its first session and says so. It removes only what setup wrote and nobody changed, and keeps a copy in `settings.json.mentedb-backup`.

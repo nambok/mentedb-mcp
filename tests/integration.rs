@@ -1075,6 +1075,42 @@ fn hook(mcp: &McpProcess, event: &str, mut payload: Value) -> String {
 }
 
 #[test]
+fn memory_can_be_switched_off_in_one_session() {
+    let mut p = McpProcess::spawn("switch");
+    p.initialize();
+    p.call_tool(
+        "store_memory",
+        json!({ "content": "Deploys go out on Friday", "memory_type": "semantic", "scope": "always" }),
+    );
+    let said = |p: &McpProcess, text: &str| hook(p, "user-prompt", json!({ "prompt": text }));
+    let out: Value = serde_json::from_str(&said(&p, "/mentedb:off")).unwrap();
+    assert_eq!(out["decision"], "block");
+    assert!(out["reason"].as_str().unwrap().contains("/mentedb:on"));
+
+    // Nothing comes up, nothing is kept, and the tools are refused.
+    assert_eq!(said(&p, "when do deploys go out"), "");
+    let zebra = json!({ "last_assistant_message": "The zebra crossing is on Elm Street." });
+    assert_eq!(hook(&p, "stop", zebra), "");
+    let start = hook(&p, "session-start", json!({ "source": "compact" }));
+    assert!(
+        start.contains("off in this session") && !start.contains("Friday"),
+        "{start}"
+    );
+    let tool = json!({ "tool_name": "mcp__mentedb__store_memory", "tool_input": {} });
+    assert!(hook(&p, "pre-tool-use", tool.clone()).contains("deny"));
+    let bash = json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } });
+    assert_eq!(hook(&p, "pre-tool-use", bash), "");
+    let found = p.tool_result_text("search_memories", json!({ "query": "zebra crossing" }));
+    assert!(!found.to_string().contains("zebra"), "{found}");
+
+    let out: Value = serde_json::from_str(&said(&p, "mentedb on")).unwrap();
+    assert_eq!(out["decision"], "block");
+    assert_eq!(hook(&p, "pre-tool-use", tool), "");
+    let start = hook(&p, "session-start", json!({ "source": "compact" }));
+    assert!(start.contains("Friday"), "{start}");
+}
+
+#[test]
 fn what_is_in_view_is_corrected_and_not_sent_again() {
     let mut p = McpProcess::spawn("in-view");
     p.initialize();

@@ -38,6 +38,8 @@ npx mentedb-mcp@latest use cloud     # use your account
 
 Memories that are already stored stay where they are.
 
+To work without memory for a while, type `/mentedb:off` (with the local plugin `/mentedb-local:off`). It holds for that session only, and `/mentedb:on` turns it back on.
+
 ## Other tools
 
 Run setup. It looks which tools are on your computer and asks which to set up:

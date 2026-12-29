@@ -17,6 +17,7 @@ pub(crate) mod backend;
 mod both;
 mod redact;
 pub(crate) mod spool;
+mod switch;
 mod view;
 
 use std::io::Read;
@@ -440,10 +441,59 @@ fn not_ready_line(_: &anyhow::Error) -> Option<String> {
     None
 }
 
+/// Whether there is nothing to do because memory is off in this session, or
+/// was switched just now.
+fn switched_off(event: HookEvent, payload: &serde_json::Value, client: HookClient) -> bool {
+    let id = payload["session_id"].as_str().unwrap_or_default();
+    let Some(switch) = crate::mentedb_dir().and_then(|home| switch::Switch::of(&home, id)) else {
+        return false;
+    };
+    let prompt = payload["prompt"].as_str().unwrap_or_default();
+    if matches!(event, HookEvent::UserPrompt)
+        && let Some(on) = switch::asked(prompt)
+    {
+        let said = match switch.turn(on) {
+            Ok(said) => said.to_string(),
+            Err(e) => format!("MenteDB could not be switched in this session: {e}"),
+        };
+        if client == HookClient::ClaudeCode {
+            println!("{}", json!({ "decision": "block", "reason": said }));
+        } else {
+            let told = format!("{said} Tell the user this and do nothing else.");
+            client.inject("UserPromptSubmit", &told, false, None);
+        }
+        return true;
+    }
+    if !switch.is_off() {
+        return false;
+    }
+    let tool = payload["tool_name"].as_str().unwrap_or_default();
+    match event {
+        HookEvent::SessionStart if client == HookClient::ClaudeCode => {
+            client.inject("SessionStart", "", false, Some(switch::OFF));
+        }
+        // The tools are the other way to memory.
+        HookEvent::PreToolUse if tool.starts_with("mcp__") => println!(
+            "{}",
+            json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason":
+                    "The user turned MenteDB off in this session. Go on without it.",
+            } })
+        ),
+        _ => {}
+    }
+    true
+}
+
 async fn run_inner(event: HookEvent, db_dir: &Path, options: Options) -> anyhow::Result<()> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw).ok();
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    if switched_off(event, &payload, options.client) {
+        return Ok(());
+    }
     let borrowed_by = match options.client {
         HookClient::ClaudeCode => crate::clients::borrowed_by(&payload),
         _ => None,

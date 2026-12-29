@@ -182,6 +182,10 @@ const SESSION_STARTS: &str = "startup|resume|clear|compact";
 /// memory until the next prompt.
 const OLD_SESSION_STARTS: &str = "startup|resume|compact";
 
+/// Commands, and our own tools: these are refused while memory is off.
+const BEFORE_TOOLS: &str = "Bash|mcp__.*mentedb.*";
+const OLD_BEFORE_TOOLS: &str = "Bash";
+
 /// The timeout matters for PreToolUse: it runs directly in front of the user's
 /// tool call and the client's default hook timeout is far too long to risk
 /// there; 5 seconds caps the worst case while the hook's internal budget keeps
@@ -198,7 +202,7 @@ const CLAUDE_CODE_HOOKS: &[Hook] = &[
     ),
     // Which attempts failed is part of how a job is done.
     hook("PostToolUseFailure", "post-tool-use", Some("Bash"), None),
-    hook("PreToolUse", "pre-tool-use", Some("Bash"), Some(5)),
+    hook("PreToolUse", "pre-tool-use", Some(BEFORE_TOOLS), Some(5)),
     hook("PreCompact", "pre-compact", None, None),
 ];
 const CODEX_HOOKS: &[Hook] = &[
@@ -849,6 +853,15 @@ fn runs_our_hook(command: &str) -> Option<Memory> {
     (options && CLAUDE_CODE_HOOKS.iter().any(|h| run.starts_with(h.run))).then(|| memory_of(args))
 }
 
+/// What earlier versions wrote where this hook has its matcher now.
+fn earlier_matcher(h: &Hook) -> Option<&'static str> {
+    match h.matcher? {
+        SESSION_STARTS => Some(OLD_SESSION_STARTS),
+        BEFORE_TOOLS => Some(OLD_BEFORE_TOOLS),
+        _ => None,
+    }
+}
+
 /// Whether setup wrote this hook, in this version or an earlier one, and
 /// nobody has changed it since.
 fn written_by_setup(event: &str, group: &Map<String, Value>, entry: &Value) -> bool {
@@ -870,7 +883,7 @@ fn written_from(hooks: &[Hook], event: &str, group: &Map<String, Value>, entry: 
     let hooks = group.get("hooks").and_then(Value::as_array);
     let shared = hooks.is_some_and(|l| l.len() > 1);
     let matcher = group.get("matcher").map(|m| m.as_str().unwrap_or("?"));
-    let old = h.matcher == Some(SESSION_STARTS) && matcher == Some(OLD_SESSION_STARTS);
+    let old = earlier_matcher(h).is_some_and(|old| matcher == Some(old));
     only(fields, &["type", "command", "timeout"])
         && entry["type"] == "command"
         && entry.get("timeout").is_none_or(|t| t.as_u64() == h.timeout)
@@ -953,8 +966,12 @@ fn add_hooks(
                 ours = true;
                 true
             });
-            if ours && h.matcher == Some(SESSION_STARTS) && group["matcher"] == OLD_SESSION_STARTS {
-                group["matcher"] = json!(SESSION_STARTS);
+            if ours && earlier_matcher(h).is_some_and(|old| group["matcher"] == old) {
+                // Another program's hook in the group keeps what it had.
+                let shared = group["hooks"].as_array().is_some_and(|l| l.len() > 1);
+                if !shared || h.matcher == Some(SESSION_STARTS) {
+                    group["matcher"] = json!(h.matcher);
+                }
             }
         }
         groups.retain(|g| g["hooks"].as_array().is_none_or(|l| !l.is_empty()));
@@ -2026,6 +2043,23 @@ mod tests {
         stop.push(stop[0].clone());
         let raw = serde_json::to_string(&doubled).unwrap();
         assert_eq!(setup(&raw, &local(), true), once);
+    }
+
+    #[test]
+    fn the_old_tool_matcher_is_upgraded_alone() {
+        let ours = json!({
+            "type": "command",
+            "command": "npx -y mentedb-mcp@latest hook pre-tool-use",
+            "timeout": 5,
+        });
+        let after = |matcher: &str, hooks: Value| {
+            let raw = json!({"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":hooks}]}});
+            setup(&raw.to_string(), &npx(), false)["hooks"]["PreToolUse"][0]["matcher"].clone()
+        };
+        assert_eq!(after(OLD_BEFORE_TOOLS, json!([ours])), BEFORE_TOOLS);
+        assert_eq!(after("Write", json!([ours])), "Write");
+        let theirs = json!({"type":"command","command":"lint"});
+        assert_eq!(after("Bash", json!([theirs, ours])), "Bash");
     }
 
     #[test]
